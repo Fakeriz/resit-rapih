@@ -314,8 +314,8 @@ impl ResitRapihApp {
         visuals.faint_bg_color = p.subtle;
         visuals.extreme_bg_color = p.surface;
         visuals.override_text_color = Some(p.ink);
-        visuals.selection.bg_fill = p.accent;
-        visuals.selection.stroke = Stroke::new(1.0_f32, p.accent_fg);
+        visuals.selection.bg_fill = p.ready_bg;
+        visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
         visuals.hyperlink_color = p.accent;
 
         visuals.widgets.noninteractive.bg_fill = p.surface;
@@ -935,9 +935,9 @@ impl ResitRapihApp {
             if self.items.iter().any(|i| i.id == sel_id) {
                 egui::SidePanel::right("inspector_panel")
                     .resizable(true)
-                    .default_width(340.0)
-                    .min_width(290.0)
-                    .max_width(480.0)
+                    .default_width(305.0)
+                    .min_width(275.0)
+                    .max_width(440.0)
                     .frame(
                         egui::Frame::new()
                             .fill(p.surface)
@@ -1066,90 +1066,116 @@ impl ResitRapihApp {
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
-        ui.horizontal_wrapped(|ui| {
-            // Crisp geometric brand mark
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::hover());
-            paint_brand_icon(ui.painter(), rect, p);
+        let cur_theme = self.config.theme;
+        let folder_clone = self.active_folder.clone();
+        let mut toggle_theme = false;
+        let mut open_settings = false;
 
-            ui.label(RichText::new("ResitRapih").strong().size(17.0).color(p.ink));
+        egui::Sides::new().show(
+            ui,
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::hover());
+                paint_brand_icon(ui.painter(), rect, p);
 
-            ui.separator();
+                ui.label(RichText::new("ResitRapih").strong().size(17.0).color(p.ink));
 
-            if ui
-                .button(RichText::new("Pilih Folder").color(p.ink))
-                .on_hover_text("Buka folder struk dan tagihan (Ctrl+O)")
-                .clicked()
-            {
-                if let Some(dir) = platform::pick_folder(self.active_folder.as_deref()) {
-                    self.scan_folder(dir, ctx);
-                }
-            }
+                ui.separator();
 
-            if ui
-                .button(RichText::new("Tambah File").color(p.ink))
-                .on_hover_text("Tambahkan satu atau beberapa file PDF, JPG, PNG")
-                .clicked()
-            {
-                let picked = platform::pick_files(self.active_folder.as_deref());
-                if !picked.is_empty() {
-                    self.add_files(picked, false, ctx);
-                }
-            }
-
-            if ui
-                .add_enabled(
-                    self.active_folder.is_some() && self.scan_progress.is_none(),
-                    egui::Button::new(RichText::new("Pindai Ulang").color(p.ink)),
-                )
-                .on_hover_text("Pindai ulang semua file di folder aktif")
-                .clicked()
-            {
-                if let Some(dir) = self.active_folder.clone() {
-                    self.scan_folder(dir, ctx);
-                }
-            }
-
-            // Auto-Watch toggle button
-            let watch_label = if self.watch_enabled {
-                "Auto-Watch: Aktif"
-            } else {
-                "Auto-Watch: Mati"
-            };
-            let watch_btn =
-                egui::Button::new(RichText::new(watch_label).color(if self.watch_enabled {
-                    p.accent_fg
-                } else {
-                    p.ink
-                }))
-                .fill(if self.watch_enabled {
-                    p.accent
-                } else {
-                    p.subtle
-                });
-            if ui
-                .add(watch_btn)
-                .on_hover_text("Pantau folder otomatis saat ada file baru masuk")
-                .clicked()
-            {
-                self.toggle_watcher();
-            }
-
-            if self.watch_enabled {
-                let mut auto_ren = self.config.auto_rename_on_watch;
                 if ui
-                    .checkbox(&mut auto_ren, "Langsung rename")
-                    .on_hover_text(
-                        "Langsung rename file baru jika tanggal, vendor, dan total lengkap",
-                    )
-                    .changed()
+                    .button(RichText::new("Pilih Folder").color(p.ink))
+                    .on_hover_text("Buka folder struk dan tagihan (Ctrl+O)")
+                    .clicked()
                 {
-                    self.config.auto_rename_on_watch = auto_ren;
-                    self.save_config();
+                    if let Some(dir) = platform::pick_folder(self.active_folder.as_deref()) {
+                        self.scan_folder(dir, ctx);
+                    }
                 }
-            }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let theme_btn_text = match self.config.theme {
+                if ui
+                    .button(RichText::new("Tambah File").color(p.ink))
+                    .on_hover_text("Tambahkan satu atau beberapa file PDF, JPG, PNG")
+                    .clicked()
+                {
+                    let picked = platform::pick_files(self.active_folder.as_deref());
+                    if !picked.is_empty() {
+                        self.add_files(picked, false, ctx);
+                    }
+                }
+
+                if ui
+                    .add_enabled(
+                        self.active_folder.is_some() && self.scan_progress.is_none(),
+                        egui::Button::new(RichText::new("Pindai Ulang").color(p.ink)),
+                    )
+                    .on_hover_text("Pindai ulang semua file di folder aktif")
+                    .clicked()
+                {
+                    if let Some(dir) = self.active_folder.clone() {
+                        self.scan_folder(dir, ctx);
+                    }
+                }
+
+                let watch_label = if self.watch_enabled {
+                    "Auto-Watch: Aktif"
+                } else {
+                    "Auto-Watch: Mati"
+                };
+                let watch_btn =
+                    egui::Button::new(RichText::new(watch_label).color(if self.watch_enabled {
+                        p.accent_fg
+                    } else {
+                        p.ink
+                    }))
+                    .fill(if self.watch_enabled {
+                        p.accent
+                    } else {
+                        p.subtle
+                    });
+                if ui
+                    .add(watch_btn)
+                    .on_hover_text("Pantau folder otomatis saat ada file baru masuk")
+                    .clicked()
+                {
+                    self.toggle_watcher();
+                }
+
+                if self.watch_enabled {
+                    let mut auto_ren = self.config.auto_rename_on_watch;
+                    if ui
+                        .checkbox(&mut auto_ren, "Langsung rename")
+                        .on_hover_text(
+                            "Langsung rename file baru jika tanggal, vendor, dan total lengkap",
+                        )
+                        .changed()
+                    {
+                        self.config.auto_rename_on_watch = auto_ren;
+                        self.save_config();
+                    }
+                }
+            },
+            |ui| {
+                if let Some(folder) = &folder_clone {
+                    let display = shorten_path(folder, 24);
+                    egui::Frame::new()
+                        .fill(p.subtle)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(display).size(11.5).color(p.muted))
+                                .on_hover_text(folder.display().to_string());
+                        });
+                }
+
+                if ui
+                    .button(RichText::new("Pengaturan OCR/AI").color(p.ink))
+                    .on_hover_text("Atur OCR offline, Gemini/OpenAI Vision, dan alias vendor")
+                    .clicked()
+                {
+                    open_settings = true;
+                }
+
+                let theme_btn_text = match cur_theme {
                     ThemeMode::Light => "Mode Gelap",
                     ThemeMode::Dark => "Mode Terang",
                 };
@@ -1158,34 +1184,19 @@ impl ResitRapihApp {
                     .on_hover_text("Ganti tema Kertas Struk / Meja Malam")
                     .clicked()
                 {
-                    self.config.theme = self.config.theme.toggle();
-                    self.save_config();
-                    self.apply_theme(ctx);
+                    toggle_theme = true;
                 }
+            },
+        );
 
-                if ui
-                    .button(RichText::new("Pengaturan OCR/AI").color(p.ink))
-                    .on_hover_text("Atur OCR offline, Gemini/OpenAI Vision, dan alias vendor")
-                    .clicked()
-                {
-                    self.settings_open = true;
-                }
-
-                // Active folder indicator
-                if let Some(folder) = &self.active_folder {
-                    let display = shorten_path(folder, 36);
-                    egui::Frame::new()
-                        .fill(p.subtle)
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(display).size(12.0).color(p.muted))
-                                .on_hover_text(folder.display().to_string());
-                        });
-                }
-            });
-        });
+        if toggle_theme {
+            self.config.theme = self.config.theme.toggle();
+            self.save_config();
+            self.apply_theme(ctx);
+        }
+        if open_settings {
+            self.settings_open = true;
+        }
     }
 
     fn render_template_and_filter_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
@@ -1201,7 +1212,7 @@ impl ResitRapihApp {
 
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.config.template)
-                    .desired_width(230.0)
+                    .desired_width(195.0)
                     .hint_text("{date}_{vendor}_{amount}"),
             );
             if resp.changed() {
@@ -1210,7 +1221,7 @@ impl ResitRapihApp {
 
             egui::ComboBox::from_id_salt("template_preset_combo")
                 .selected_text("Preset")
-                .width(140.0)
+                .width(110.0)
                 .show_ui(ui, |ui| {
                     for (label, tpl) in TEMPLATE_PRESETS {
                         if ui
@@ -1475,6 +1486,11 @@ impl ResitRapihApp {
             .inner_margin(Margin::same(6))
             .show(ui, |ui| {
                 let avail_height = ui.available_height().max(200.0);
+                let avail_w = ui.available_width();
+                let orig_col_w = (avail_w * 0.19).clamp(100.0, 175.0);
+                let vendor_col_w = (avail_w * 0.12).clamp(72.0, 115.0);
+                let fixed_sum = 26.0 + orig_col_w + 84.0 + vendor_col_w + 84.0 + 96.0 + 64.0;
+                let preview_col_w = (avail_w - fixed_sum).max(140.0);
                 TableBuilder::new(ui)
                     .striped(true)
                     .resizable(true)
@@ -1482,13 +1498,13 @@ impl ResitRapihApp {
                     .sense(egui::Sense::click())
                     .min_scrolled_height(avail_height)
                     .max_scroll_height(avail_height)
-                    .column(Column::exact(30.0))
-                    .column(Column::initial(175.0).at_least(110.0).clip(true))
-                    .column(Column::initial(95.0).at_least(84.0).clip(true))
-                    .column(Column::initial(115.0).at_least(80.0).clip(true))
-                    .column(Column::initial(100.0).at_least(75.0).clip(true))
-                    .column(Column::remainder().at_least(170.0).clip(true))
-                    .column(Column::exact(102.0))
+                    .column(Column::exact(26.0))
+                    .column(Column::initial(orig_col_w).at_least(95.0).clip(true))
+                    .column(Column::exact(84.0))
+                    .column(Column::initial(vendor_col_w).at_least(70.0).clip(true))
+                    .column(Column::exact(84.0))
+                    .column(Column::initial(preview_col_w).at_least(130.0).clip(true))
+                    .column(Column::exact(96.0))
                     .header(26.0, |mut header| {
                         header.col(|ui| {
                             let mut checked = all_checked;
@@ -1695,19 +1711,19 @@ impl ResitRapihApp {
             }
 
             if let Some(tex) = &item.texture {
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 let tex_size = tex.size_vec2();
-                let max_w = ui.available_width().min(310.0);
-                let max_h = 200.0;
+                let max_w = ui.available_width().min(280.0);
+                let max_h = 115.0;
                 let scale = (max_w / tex_size.x).min(max_h / tex_size.y).min(1.0);
                 let draw_size = tex_size * scale;
                 egui::Frame::new()
                     .fill(p.subtle)
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::same(4))
+                    .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
-                        ui.centered_and_justified(|ui| {
+                        ui.vertical_centered(|ui| {
                             ui.image((tex.id(), draw_size));
                         });
                     });

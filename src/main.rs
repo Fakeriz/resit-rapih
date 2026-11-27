@@ -8,8 +8,8 @@ fn main() -> eframe::Result<()> {
     let icon = generate_app_icon();
     let viewport = egui::ViewportBuilder::default()
         .with_title("ResitRapih - Pengatur Nama Struk & Tagihan")
-        .with_inner_size([1140.0, 720.0])
-        .with_min_inner_size([920.0, 600.0])
+        .with_inner_size([1240.0, 760.0])
+        .with_min_inner_size([960.0, 600.0])
         .with_drag_and_drop(true)
         .with_icon(icon);
 

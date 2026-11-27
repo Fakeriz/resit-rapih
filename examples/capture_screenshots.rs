@@ -1,0 +1,362 @@
+use eframe::egui;
+use image::RgbaImage;
+use resit_rapih::config::{AppConfig, ThemeMode};
+use resit_rapih::extractor::{ExtractionSource, ThumbnailData};
+use resit_rapih::parser::ParsedReceipt;
+use resit_rapih::platform::generate_app_icon;
+use resit_rapih::ui::{ItemStatus, QueueItem, ResitRapihApp};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn make_synthetic_receipt_thumb() -> ThumbnailData {
+    let w = 260usize;
+    let h = 340usize;
+    let mut rgba = vec![0u8; w * h * 4];
+
+    // Soft desk backdrop + paper sheet with subtle shadow
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let in_paper = (22..238).contains(&x) && (14..326).contains(&y);
+            let in_shadow = (26..242).contains(&x) && (18..330).contains(&y);
+            let (r, g, b) = if in_paper {
+                (252, 251, 247)
+            } else if in_shadow {
+                (205, 200, 190)
+            } else {
+                (236, 232, 224)
+            };
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = 255;
+        }
+    }
+
+    let mut fill_rect = |x0: usize, y0: usize, x1: usize, y1: usize, col: [u8; 3]| {
+        for y in y0.min(h)..y1.min(h) {
+            for x in x0.min(w)..x1.min(w) {
+                let i = (y * w + x) * 4;
+                rgba[i] = col[0];
+                rgba[i + 1] = col[1];
+                rgba[i + 2] = col[2];
+            }
+        }
+    };
+
+    // Indomaret-style top accent bar + title block
+    fill_rect(42, 30, 218, 36, [22, 101, 52]);
+    fill_rect(68, 46, 192, 56, [35, 35, 32]);
+    fill_rect(56, 63, 204, 69, [130, 126, 118]);
+
+    // Dashed divider
+    for x in (38..222).step_by(8) {
+        fill_rect(x, 84, x + 5, 86, [175, 170, 160]);
+    }
+
+    // Line items (left label + right price)
+    for (row_y, left_w) in [(102, 88), (122, 104), (142, 74), (162, 96), (182, 66)] {
+        fill_rect(40, row_y, 40 + left_w, row_y + 7, [75, 72, 66]);
+        fill_rect(176, row_y, 218, row_y + 7, [60, 58, 54]);
+    }
+
+    // Dashed divider above total
+    for x in (38..222).step_by(8) {
+        fill_rect(x, 206, x + 5, 208, [175, 170, 160]);
+    }
+
+    // Highlighted GRAND TOTAL row
+    fill_rect(36, 218, 224, 240, [220, 252, 231]);
+    fill_rect(42, 225, 112, 234, [22, 101, 52]);
+    fill_rect(154, 224, 218, 234, [22, 101, 52]);
+
+    // Tunai & Kembali muted rows + barcode at bottom
+    fill_rect(42, 252, 92, 258, [140, 136, 128]);
+    fill_rect(168, 252, 218, 258, [140, 136, 128]);
+    fill_rect(42, 268, 98, 274, [140, 136, 128]);
+    fill_rect(176, 268, 218, 274, [140, 136, 128]);
+
+    for (i, x) in (62..198).step_by(4).enumerate() {
+        let bar_w = if i % 3 == 0 { 2 } else { 1 };
+        fill_rect(x, 292, x + bar_w, 314, [45, 44, 40]);
+    }
+
+    ThumbnailData {
+        width: w,
+        height: h,
+        rgba,
+    }
+}
+
+fn populate_demo_items(app: &mut ResitRapihApp) {
+    app.active_folder = Some(PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026"));
+    app.items = vec![
+        QueueItem {
+            id: 1,
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\IMG_20261127_091422.jpg"),
+            original_name: "IMG_20261127_091422.jpg".into(),
+            parsed: ParsedReceipt {
+                date: "2026-11-27".into(),
+                date_from_file_mtime: false,
+                vendor: "Indomaret".into(),
+                amount: "Rp125000".into(),
+                currency: "Rp".into(),
+                invoice: "INV-2711-0914".into(),
+                category: "Belanja".into(),
+            },
+            raw_text: "PT INDOMARCO PRISMATAMA\nTGL: 27/11/2026 09:14\nNO. NOTA: INV-2711-0914\nBERAS PREMIUM 5KG    74.500\nMINYAK GORENG 2L     36.500\nAIR MINERAL 1.5L     14.000\nTOTAL BAYAR      Rp 125.000\nTUNAI               150.000\nKEMBALI              25.000".into(),
+            source: ExtractionSource::OfflineOcr,
+            thumbnail: Some(make_synthetic_receipt_thumb()),
+            texture: None,
+            target_name: String::new(),
+            selected: true,
+            status: ItemStatus::Ready,
+        },
+        QueueItem {
+            id: 2,
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\tagihan_listrik_nov.pdf"),
+            original_name: "tagihan_listrik_nov.pdf".into(),
+            parsed: ParsedReceipt {
+                date: "2026-11-25".into(),
+                date_from_file_mtime: false,
+                vendor: "PLN".into(),
+                amount: "Rp485000".into(),
+                currency: "Rp".into(),
+                invoice: "PLN-5382910".into(),
+                category: "Listrik".into(),
+            },
+            raw_text: "PT PLN (PERSERO)\nBUKTI PEMBAYARAN TAGIHAN LISTRIK\nTanggal: 25 November 2026\nTotal Tagihan: Rp 485.000,-".into(),
+            source: ExtractionSource::PdfDigital,
+            thumbnail: None,
+            texture: None,
+            target_name: String::new(),
+            selected: true,
+            status: ItemStatus::Ready,
+        },
+        QueueItem {
+            id: 3,
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\INV_8821904_tokopedia.pdf"),
+            original_name: "INV_8821904_tokopedia.pdf".into(),
+            parsed: ParsedReceipt {
+                date: "2026-11-24".into(),
+                date_from_file_mtime: false,
+                vendor: "Tokopedia".into(),
+                amount: "Rp1250000".into(),
+                currency: "Rp".into(),
+                invoice: "INV-8821904".into(),
+                category: "Belanja".into(),
+            },
+            raw_text: "TOKOPEDIA INVOICE\nTanggal: 24/11/2026\nTotal Belanja: Rp 1.250.000".into(),
+            source: ExtractionSource::PdfDigital,
+            thumbnail: None,
+            texture: None,
+            target_name: String::new(),
+            selected: true,
+            status: ItemStatus::Ready,
+        },
+        QueueItem {
+            id: 4,
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\scan_indihome_kantor.pdf"),
+            original_name: "scan_indihome_kantor.pdf".into(),
+            parsed: ParsedReceipt {
+                date: "2026-11-20".into(),
+                date_from_file_mtime: false,
+                vendor: "IndiHome".into(),
+                amount: "Rp385000".into(),
+                currency: "Rp".into(),
+                invoice: "IH-122904".into(),
+                category: "Internet".into(),
+            },
+            raw_text: "INDIHOME BY TELKOMSEL\nTgl: 20 Nov 2026\nJumlah Tagihan: Rp 385.000".into(),
+            source: ExtractionSource::PdfScannedOcr,
+            thumbnail: None,
+            texture: None,
+            target_name: String::new(),
+            selected: true,
+            status: ItemStatus::Ready,
+        },
+        QueueItem {
+            id: 5,
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\WhatsApp_Image_buram.png"),
+            original_name: "WhatsApp_Image_buram.png".into(),
+            parsed: ParsedReceipt {
+                date: "2026-11-19".into(),
+                date_from_file_mtime: true,
+                vendor: "KopiKenangan".into(),
+                amount: String::new(),
+                currency: "Rp".into(),
+                invoice: String::new(),
+                category: "Makan".into(),
+            },
+            raw_text: "KOPI KENANGAN\n1x Kopi Kenangan Mantan".into(),
+            source: ExtractionSource::OfflineOcr,
+            thumbnail: None,
+            texture: None,
+            target_name: String::new(),
+            selected: false,
+            status: ItemStatus::NeedsReview("Perlu cek: nominal belum terbaca".into()),
+        },
+        QueueItem {
+            id: 6,
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\2026-11-15_Pertamina_Rp250000.jpg"),
+            original_name: "2026-11-15_Pertamina_Rp250000.jpg".into(),
+            parsed: ParsedReceipt {
+                date: "2026-11-15".into(),
+                date_from_file_mtime: false,
+                vendor: "Pertamina".into(),
+                amount: "Rp250000".into(),
+                currency: "Rp".into(),
+                invoice: "SPBU-3412".into(),
+                category: "BBM".into(),
+            },
+            raw_text: "PERTAMINA SPBU 34.129\nPertamax: Rp 250.000".into(),
+            source: ExtractionSource::OfflineOcr,
+            thumbnail: None,
+            texture: None,
+            target_name: String::new(),
+            selected: false,
+            status: ItemStatus::AlreadyMatching,
+        },
+    ];
+    app.selected_item_id = Some(1);
+    app.recompute_targets();
+}
+
+struct ShotHarness {
+    inner: ResitRapihApp,
+    stage: usize,
+    frames_in_stage: usize,
+    waiting_shot: bool,
+    out_dir: PathBuf,
+}
+
+impl ShotHarness {
+    fn configure_stage(&mut self) {
+        match self.stage {
+            0 => {
+                // Stage 0: Loaded Light theme ("Kertas Struk") + Inspector open
+                self.inner.config.theme = ThemeMode::Light;
+                self.inner.settings_open = false;
+                populate_demo_items(&mut self.inner);
+            }
+            1 => {
+                // Stage 1: Loaded Dark theme ("Meja Malam") + Inspector open
+                self.inner.config.theme = ThemeMode::Dark;
+                self.inner.settings_open = false;
+            }
+            2 => {
+                // Stage 2: Settings modal open in Light theme
+                self.inner.config.theme = ThemeMode::Light;
+                self.inner.settings_open = true;
+            }
+            3 => {
+                // Stage 3: Empty state dropzone in Light theme
+                self.inner.config.theme = ThemeMode::Light;
+                self.inner.settings_open = false;
+                self.inner.items.clear();
+                self.inner.selected_item_id = None;
+                self.inner.active_folder = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn stage_filename(&self) -> &'static str {
+        match self.stage {
+            0 => "resit-rapih-light.png",
+            1 => "resit-rapih-dark.png",
+            2 => "resit-rapih-settings.png",
+            _ => "resit-rapih-empty.png",
+        }
+    }
+}
+
+impl eframe::App for ShotHarness {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.set_pixels_per_point(1.25);
+
+        let captured: Option<Arc<egui::ColorImage>> = ctx.input(|i| {
+            i.raw.events.iter().find_map(|e| {
+                if let egui::Event::Screenshot { image, .. } = e {
+                    Some(Arc::clone(image))
+                } else {
+                    None
+                }
+            })
+        });
+
+        if let Some(img) = captured {
+            let w = img.size[0] as u32;
+            let h = img.size[1] as u32;
+            let path = self.out_dir.join(self.stage_filename());
+            if let Some(rgba) = RgbaImage::from_raw(w, h, img.as_raw().to_vec()) {
+                rgba.save(&path).expect("save screenshot png");
+                println!("Saved screenshot: {} ({}x{})", path.display(), w, h);
+            }
+            self.stage += 1;
+            self.frames_in_stage = 0;
+            self.waiting_shot = false;
+            if self.stage >= 4 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            self.configure_stage();
+        }
+
+        self.inner.render_ui(ctx);
+        self.frames_in_stage += 1;
+
+        if !self.waiting_shot && self.frames_in_stage >= 5 {
+            self.waiting_shot = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+
+        ctx.request_repaint();
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let out_dir = PathBuf::from("/data/exe/resit-rapih/docs");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let tmp_dir = std::env::temp_dir().join("resit_rapih_shot_cfg");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.json");
+    let hist_path = tmp_dir.join("undo_history.json");
+    let mut seed_hist = resit_rapih::renamer::UndoHistory::default();
+    seed_hist.push_batch(vec![
+        resit_rapih::renamer::UndoEntry {
+            from_path: PathBuf::from("a.pdf"),
+            to_path: PathBuf::from("b.pdf"),
+        };
+        4
+    ]);
+    let _ = seed_hist.save_to(&hist_path);
+
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("ResitRapih - Pengatur Nama Struk & Tagihan")
+        .with_inner_size([1480.0, 920.0])
+        .with_icon(generate_app_icon());
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "ResitRapih",
+        options,
+        Box::new(move |_cc| {
+            let inner = ResitRapihApp::new_for_test(AppConfig::default(), cfg_path, hist_path);
+            let mut harness = ShotHarness {
+                inner,
+                stage: 0,
+                frames_in_stage: 0,
+                waiting_shot: false,
+                out_dir,
+            };
+            harness.configure_stage();
+            Ok(Box::new(harness))
+        }),
+    )
+}
