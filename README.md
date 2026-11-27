@@ -1,6 +1,6 @@
-# ResitRapih
+# ResitRapih (v1.2.0)
 
-Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama filenya secara otomatis, lalu menawarkan pengiriman langsung ke **Guru via WAHA (WhatsApp HTTP API)**.
+Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama file & folder arsipnya secara otomatis, mengekspor rekap Excel (`.xlsx`) & CSV, serta mengirim konfirmasi ke **Guru via WAHA (WhatsApp HTTP API)** dengan **Mesin Proteksi Anti-Ban 7 Lapis**.
 
 > **Unduh Langsung (Windows 10/11 64-bit)**: Ambil file tunggal [`ResitRapih.exe`](https://github.com/Fakeriz/resit-rapih/releases/latest) pada halaman **Releases** (tanpa instalasi dan tanpa DLL tambahan).
 
@@ -8,63 +8,69 @@ Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk
 
 ## Tangkapan Layar Antarmuka
 
-| Kirim Resit Yuran ke Guru via WAHA | Pengaturan WAHA & Daftar Guru |
+| Kirim Resit Yuran ke Guru via WAHA (Anti-Ban Aktif) | Pengaturan WAHA, Anti-Ban 7 Lapis & Pemetaan Wali |
 | --- | --- |
-| ![Kirim Resit via WAHA](docs/resit-rapih-waha-send.png) | ![Pengaturan WAHA dan Guru](docs/resit-rapih-waha-settings.png) |
+| ![Kirim Resit via WAHA](docs/resit-rapih-waha-send.png) | ![Pengaturan WAHA dan Anti-Ban](docs/resit-rapih-waha-settings.png) |
 
-| Tema Gelap (Meja Malam) | Pengaturan Folder & Arsip |
+| Riwayat WAHA & Kesehatan Anti-Ban | Pengaturan Folder, Ekspor & Explorer |
 | --- | --- |
-| ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) | ![Pengaturan Folder dan Arsip](docs/resit-rapih-folders.png) |
+| ![Riwayat WAHA dan Anti-Ban](docs/resit-rapih-waha-history.png) | ![Pengaturan Folder dan Ekspor](docs/resit-rapih-folders.png) |
 
-| Pengaturan OCR & AI Vision | Halaman Awal Dropzone |
+| Tema Gelap (Meja Malam) | Pengaturan OCR & AI Vision |
 | --- | --- |
-| ![Pengaturan OCR dan AI Vision](docs/resit-rapih-settings.png) | ![Halaman Dropzone](docs/resit-rapih-empty.png) |
+| ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) | ![Pengaturan OCR dan AI Vision](docs/resit-rapih-settings.png) |
 
-## Fitur Utama
+| Halaman Awal Dropzone & Tempel Clipboard | |
+| --- | --- |
+| ![Halaman Dropzone](docs/resit-rapih-empty.png) | |
 
-- **Deteksi Otomatis Multi-Format**:
-  - **PDF Digital**: Mengekstrak teks langsung dari PDF.
-  - **PDF Hasil Scan**: Jika PDF hanya berisi gambar, ResitRapih mengekstrak gambar tertanam (`DCTDecode` JPEG maupun `FlateDecode` RGB/Grayscale) lalu membacanya dengan OCR.
-  - **Gambar (JPG, JPEG, PNG)**: Pra-pemrosesan otomatis (upscaling 2x untuk struk kecil) agar teks struk thermal terbaca tajam.
-- **OCR Offline Bawaan Windows + Opsional AI Vision**:
-  - **Offline Saja (Default)**: Menggunakan **Windows 10/11 Native WinRT OCR (`Windows.Media.Ocr`)** tanpa perlu memasang Tesseract, Python, atau DLL tambahan. Disertai rekonstruksi baris fisik agar label kiri (`TOTAL`) dan nominal kanan (`Rp 125.000`) tetap terbaca dalam satu baris.
-  - **Mode Hibrida & AI Vision**: Mendukung **Google Gemini** (`gemini-2.5-flash`) dan endpoint **OpenAI-Compatible** (`gpt-4o-mini`, dll.) untuk struk yang sangat buram atau tulisan tangan.
-- **Parser Struk & Tagihan Multibahasa**:
-  - Mendukung format Indonesia, Malaysia, Turki, dan Inggris (`Rp`, `RM`, `TL`, `USD`, `EUR`, `GBP`, `SGD`).
-  - Membedakan total akhir (`TOTAL BAYAR`, `GRAND TOTAL`, `GENEL TOPLAM`, `AMOUNT DUE`) dari angka jebakan (`TUNAI`, `KEMBALI`, `SUBTOTAL`, `DISKON`, `PPN`, `KDV`).
-  - Dilengkapi kamus alias vendor bawaan (Alfamart, Indomaret, PLN, IndiHome, Telkomsel, Tokopedia, Shopee, Gojek, Grab, Pertamina, BCA, Mandiri, TNB, Petronas, BIM, Migros, Stripe, dll.) serta **Alias Vendor Kustom**.
+## Fitur Utama (v1.2.0)
+
+- **Deteksi Otomatis Multi-Format & Tempel Clipboard (`Ctrl+V`)**:
+  - **PDF Digital & PDF Hasil Scan**: Mengekstrak teks PDF langsung atau mengekstrak gambar tertanam (`DCTDecode` / `FlateDecode`) lalu membacanya dengan OCR.
+  - **Gambar (JPG, JPEG, PNG)**: Pra-pemrosesan otomatis agar teks struk thermal terbaca tajam.
+  - **Tempel Langsung dari Clipboard (`Ctrl+V` / Tombol `Tempel`)**: Tempel screenshot bukti transfer dari WhatsApp Web, Snipping Tool, atau salinan file langsung ke ResitRapih tanpa harus menyimpan manual terlebih dahulu.
+- **Ekspor Rekap Otomatis ke Excel (`.xlsx`) & CSV UTF-8**:
+  - Menghasilkan file Microsoft Excel asli (`.xlsx` OpenXML) lengkap dengan header Forest Jade, kolom **Nominal numerik** yang langsung kompatibel dengan `SUM()` / `SUMIF()`, ringkasan total per mata uang di bagian bawah, serta tautan klik **`Buka File`** (`HYPERLINK`).
+  - **Rekap Otomatis (`auto_export_recap`)**: Aktif secara default; setiap selesai rename atau kirim WAHA, otomatis memperbarui `Rekap_ResitRapih.xlsx` dan `Rekap_ResitRapih.csv` (UTF-8 BOM) di **Folder Utama**, menggabungkan entri lama dan baru secara rapi.
+  - Tersedia juga tombol **`Ekspor Excel / CSV`** di bilah aksi bawah untuk menyimpan rekap manual kapan saja.
+- **Deteksi Resit Ganda / Duplikat Otomatis**:
+  - Memeriksa duplikat berdasarkan **hash SHA-256 identik**, **transaksi serupa** (tanggal, nominal, serta nomor resit/nama siswa/vendor sama), dan **file identik yang sudah ada di folder tujuan**.
+  - Resit terindikasi duplikat otomatis tidak dicentang (`uncheck`) dan diberi lencana peringatan **`Duplikat`** agar tidak ter-rename atau terkirim dua kali ke Guru.
+- **Ringkasan Total Nominal Live per Mata Uang**:
+  - Menampilkan total nominal langsung pada bilah filter (`Total: Rp 2.255.000 · RM 150`) sesuai filter dan pencarian aktif, dengan rincian **Yuran Siswa** vs **Tagihan & Belanja** saat kursor diarahkan.
+- **Integrasi Menu Klik Kanan Windows Explorer & Argumen CLI**:
+  - Pasang pintasan **`Rapikan Struk dgn ResitRapih`** di menu klik kanan folder maupun file PDF/JPG/PNG pada Windows Explorer langsung dari tab **Pengaturan -> Folder & Ekspor** (disimpan di `HKCU\Software\Classes`, tanpa hak Administrator).
+  - Mendukung peluncuran langsung melalui argumen CLI (`ResitRapih.exe "D:\FolderStruk"` atau file tertentu).
+- **Pemetaan Nama Wali / Pemilik Rekening ke Siswa**:
+  - Transfer bank dari orang tua sering kali hanya mencantumkan nama pemilik rekening tanpa nama siswa. Daftarkan kata kunci nama wali di tab **WAHA & Anti-Ban** agar ResitRapih otomatis menandainya sebagai `Yuran Siswa`, mengisi **Nama Siswa**, dan mencocokkan **Guru kelasnya**.
 - **Folder Utama & Pengelompokan Subfolder Otomatis (Aktif Secara Default)**:
-  - Secara default (`Kelompokkan Folder: Aktif`), setiap file hasil rename otomatis disusun ke dalam subfolder rapi berdasarkan pola `{category}/{year}-{month}` (contoh: `Yuran Siswa/2026-11/2026-11-27_MadrasahAlHikmah_RM150.pdf`, `Listrik/2026-11/2026-11-25_PLN_Rp485000.pdf`).
-  - Mendukung pemilihan **Folder Utama Tujuan** terpisah (misalnya `D:\Arsip_Resit`) agar file dari `Downloads`, `Desktop`, atau `WhatsApp` langsung dirapikan ke satu arsip terpusat, atau membiarkannya pada mode **Folder Sumber** agar subfolder dibuat langsung di folder aktif.
-  - Pola subfolder dapat disesuaikan dengan preset instan (`Kategori / Tahun-Bulan`, `Tahun-Bulan / Kategori`, `Kategori Saja`, `Tahun / Bulan`, `Kategori / Nama Siswa`, `Vendor / Tahun`) serta chip token cepat (`+{category}`, `+{year}-{month}`, `+{year}`, `+{month}`, `+{vendor}`, `+{student}`).
-  - Dapat dimatikan kapan saja dengan 1 klik (`Kelompokkan Folder: Nonaktif`) untuk me-rename file di tempat tanpa membuat subfolder.
-  - Pemindahan lintas drive (misalnya `C:` ke `D:`) didukung otomatis, dan **Undo Terakhir (`Ctrl+Z`)** mengembalikan file ke lokasi asal sekaligus membersihkan subfolder kosong yang dibuat otomatis.
-- **Aman untuk Rename Massal**:
-  - Preview live lokasi tujuan dan nama baru sebelum eksekusi + inspektor samping dengan pratinjau gambar dan editor manual.
-  - Sanitasi karakter ilegal Windows (`<>:"/\|?*`) dan nama terlarang (`CON`, `NUL`, `COM1`), baik untuk nama file maupun nama subfolder.
-  - Penanganan tabrakan nama otomatis per folder tujuan (`_2`, `_3`) dan melewati file yang nama serta lokasinya sudah sesuai.
-  - **Undo Persisten (`Ctrl+Z`)** yang tersimpan di `%APPDATA%\ResitRapih\undo_history.json`.
-- **Auto-Watch Folder**:
-  - Memantau folder secara real-time saat file baru masuk (menunggu proses unduh/scan selesai), dengan opsi langsung rename otomatis untuk file yang datanya sudah lengkap.
-- **Deteksi Resit Yuran Siswa & Kirim ke Guru via WAHA (WhatsApp HTTP API)**:
-  - Mengenali otomatis resit yuran sekolah/madrasah/SPP/talebe (Indonesia, Malaysia, Turki, Inggris) beserta **Nama Siswa** dan kategori `Yuran Siswa`.
-  - Setelah proses rename selesai, otomatis menampilkan dialog **Kirim Resit Yuran ke Guru via WAHA** dengan pencocokan Guru berdasarkan kata kunci siswa/kelas, pratinjau pesan WhatsApp yang dapat diedit, serta opsi kirim manual kapan saja dari **Inspektor Dokumen**.
-  - Mendukung pengiriman PDF sebagai dokumen (`/api/sendFile`), gambar JPG/PNG (`/api/sendImage` atau dokumen), simulasi mengetik alami (`startTyping`/`stopTyping`), dan tes koneksi sesi WAHA langsung dari aplikasi.
-- **Tema Terang & Gelap**:
-  - Tema **Kertas Struk (Terang)** dan **Meja Malam (Gelap)** yang kontras dan nyaman dibaca.
+  - Secara default (`Kelompokkan Folder: Aktif`), setiap file hasil rename otomatis disusun ke dalam subfolder rapi berdasarkan pola `{category}/{year}-{month}` di Folder Sumber atau **Folder Utama Tujuan** terpisah.
+  - Mendukung pemindahan lintas drive serta **Undo Persisten (`Ctrl+Z`)** yang mengembalikan file ke lokasi asal sekaligus membersihkan subfolder kosong yang dibuat otomatis.
+- **OCR Offline Bawaan Windows + Opsional AI Vision**:
+  - **Offline Saja (Default)**: Menggunakan **Windows 10/11 Native WinRT OCR (`Windows.Media.Ocr`)** tanpa Tesseract, Python, atau DLL tambahan.
+  - **Mode Hibrida & AI Vision**: Mendukung **Google Gemini** (`gemini-2.5-flash`) dan endpoint **OpenAI-Compatible** (`gpt-4o-mini`, dll.).
+- **Kirim Resit Yuran ke Guru via WAHA + Mesin Proteksi Anti-Ban 7 Lapis**:
+  - **Lapis 1 (Cek Nomor Terdaftar)**: Memeriksa `GET /api/contacts/check-exists` sebelum pengiriman pertama ke nomor `@c.us` (hasil valid disimpan di cache) dan memblokir nomor yang tidak terdaftar di WhatsApp.
+  - **Lapis 2 (Simulasi Baca & Ketik Alami)**: Mengirim `sendSeen` -> jeda baca alami (`0.8-1.5 dtk`) -> `startTyping` proporsional terhadap panjang pesan (`1.6-4.2 dtk`) -> `stopTyping` sebelum mengirim dokumen/gambar.
+  - **Lapis 3 (Jeda Acak Anti-Burst)**: Jeda acak otomatis antar resit (`4-8 dtk` untuk chat sama, `12-24 dtk` saat berpindah Guru) dengan hitung mundur transparan di antarmuka.
+  - **Lapis 4 (Batas Aman Sliding-Window)**: Membatasi laju kirim per menit, per jam, dan per hari (`Standar Aman`: `6/mnt · 35/jam · 150/hari`, `Ekstra Ketat`: `3/mnt · 18/jam · 70/hari`, atau `Kustom`). Jika batas tercapai, sisa resit otomatis ditunda ke **Riwayat WAHA** tanpa risiko ban.
+  - **Lapis 5 (Variasi Salam & Anti-Spam)**: Memvariasikan salam pembuka (`Assalamualaikum` / `Assalamualaikum wr. wb.` / `Bismillah, Assalamualaikum`) dan penutup (`Terima kasih.` / `Jazakumullahu khairan.` / `Terima kasih atas maklumannya.`) secara alami, serta menyaring tautan `http://` berisiko spam.
+  - **Lapis 6 (Cegah Kirim Ganda 10 Menit)**: Menjaga hash SHA-256 pengiriman selama 10 menit agar resit identik tidak terkirim dua kali ke Guru yang sama (dapat dilewati secara sadar lewat centang *Izinkan kirim ulang*).
+  - **Lapis 7 (Circuit Breaker 3x Gagal + Riwayat & Kirim Ulang Persisten)**: Jika terjadi 3 kegagalan server/jaringan beruntun, pengiriman otomatis dihentikan sementara (`120 dtk`) dan sisa antrean disimpan ke `waha_ledger.json` agar dapat dikirim ulang 1 klik di tab **Riwayat WAHA**.
 
 ## Cara Menjalankan di Windows
 
 1. Salin file tunggal `ResitRapih.exe` ke folder mana saja di Windows 10 atau Windows 11 (64-bit). Tidak perlu instalasi dan tidak membutuhkan DLL tambahan.
-2. Klik dua kali `ResitRapih.exe`.
-3. Pilih folder (`Ctrl+O`), klik **Tambah File**, atau langsung **Seret & Lepas (Drag & Drop)** file/folder ke jendela aplikasi.
-4. Periksa preview nama baru pada tabel. Klik baris mana saja untuk membuka **Inspektor Dokumen** jika ingin mengedit tanggal, vendor, atau nominal secara manual.
-5. Klik **Rename Terpilih (`Ctrl+R`)** untuk mengeksekusi, atau **Undo Terakhir (`Ctrl+Z`)** untuk mengembalikan batch terakhir.
+2. Klik dua kali `ResitRapih.exe` (atau pasang menu klik kanan Windows Explorer dari tab **Pengaturan -> Folder & Ekspor**).
+3. Pilih folder (`Ctrl+O`), klik **Tambah File**, **Tempel (`Ctrl+V`)** screenshot/file dari clipboard, atau **Seret & Lepas** langsung ke jendela aplikasi.
+4. Periksa preview nama baru, ringkasan total nominal, serta lencana `Duplikat` bila ada. Klik baris mana saja untuk membuka **Inspektor Dokumen**.
+5. Klik **Rename Terpilih (`Ctrl+R`)** untuk mengeksekusi (rekap `.xlsx` & `.csv` otomatis diperbarui), **Ekspor Excel / CSV** untuk ekspor manual, atau **Undo Terakhir (`Ctrl+Z`)** untuk membatalkan batch terakhir.
 
 ## Token Template Nama File & Pola Subfolder
 
 Default template nama file: `{date}_{vendor}_{amount}`
-Default pola subfolder: `{category}/{year}-{month}` (aktif secara default, dapat dimatikan atau diubah dari baris **Kelompokkan Folder** maupun tab **Pengaturan -> Folder & Arsip**)
+Default pola subfolder: `{category}/{year}-{month}`
 
 | Token | Contoh Hasil | Keterangan |
 | --- | --- | --- |
@@ -73,27 +79,11 @@ Default pola subfolder: `{category}/{year}-{month}` (aktif secara default, dapat
 | `{month}` | `11` | Bulan 2 digit |
 | `{day}` | `27` | Hari 2 digit |
 | `{vendor}` | `Indomaret` | Nama toko / sekolah / penyedia layanan |
-| `{student}` | `AhmadFauzi` | Nama siswa/murid (khusus resit yuran siswa) |
+| `{student}` | `AhmadFauzi` | Nama siswa/murid (termasuk hasil Pemetaan Wali) |
 | `{amount}` | `Rp125000` | Mata uang + nominal total akhir |
 | `{invoice}` | `INV-20261101` | Nomor invoice / struk / resit |
 | `{category}` | `Yuran_Siswa` | Kategori otomatis (`Yuran Siswa`, `Listrik`, `Internet`, `Belanja`, dll.) |
 | `{orig}` | `IMG_2041` | Nama file asli tanpa ekstensi |
-
-## Pengaturan AI Vision (Opsional)
-
-Buka tombol **Pengaturan** di pojok kanan atas (Tab **OCR & AI Vision**):
-- Pilih mode **Hibrida** (pakai OCR offline dulu, panggil AI hanya jika vendor/total belum ketemu) atau **Selalu AI Vision**.
-- Pilih **Google Gemini** (default endpoint `https://generativelanguage.googleapis.com`, model `gemini-2.5-flash`) atau **OpenAI Compatible** (default `https://api.openai.com/v1/chat/completions`, model `gpt-4o-mini`).
-- Tempel API Key dan klik **Simpan & Tutup**. Konfigurasi disimpan lokal di `%APPDATA%\ResitRapih\config.json`.
-
-## Pengaturan WAHA & Daftar Guru (Kirim Resit Yuran Siswa)
-
-Buka tombol **WAHA & Guru** di pojok kanan atas (atau Tab **WAHA & Daftar Guru** di jendela Pengaturan):
-1. Masukkan **URL Server WAHA** (contoh: `http://localhost:3000` atau `https://waha.domain.com`), **Nama Sesi** (default `default`), dan **API Key WAHA** (`X-Api-Key`, opsional jika server WAHA memakai autentikasi).
-2. Klik **Tes Koneksi WAHA** untuk memastikan sesi WhatsApp berstatus `WORKING`.
-3. Tambahkan kontak pada bagian **Daftar Guru** (Nama Guru, Nomor WA lokal seperti `0812...` / `012...` / `05...` atau internasional `+62...` / `+60...` / ID grup `@g.us`, serta **Kata Kunci Siswa/Kelas** opsional seperti `Ahmad Fauzi, Kelas 4A`).
-4. Sesuaikan **Template Pesan WAHA** jika diperlukan (variabel tersedia: `{guru}`, `{student}`, `{date}`, `{amount}`, `{vendor}`, `{invoice}`, `{category}`, `{filename}`).
-5. Saat Anda me-rename resit yang terdeteksi sebagai **Yuran Siswa**, dialog **Kirim Resit Yuran ke Guru via WAHA** akan muncul otomatis sehingga Anda dapat langsung memverifikasi Guru penerima, mengedit pesan, dan mengirim file resit yang baru di-rename. Untuk resit lain, tombol **Kirim via WAHA** juga tersedia di **Inspektor Dokumen**.
 
 ## Membangun Ulang dari Source
 
@@ -101,8 +91,9 @@ Buka tombol **WAHA & Guru** di pojok kanan atas (atau Tab **WAHA & Daftar Guru**
 # Menjalankan unit & integration test (Linux / Windows)
 cargo test
 
-# Memeriksa kualitas kode
-cargo clippy --all-targets
+# Memeriksa kualitas kode (Linux & Windows target)
+cargo clippy --all-targets -- -D warnings
+cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 cargo fmt --check
 
 # Cross-compile Windows 64-bit .exe dari Linux (butuh gcc-mingw-w64-x86-64)

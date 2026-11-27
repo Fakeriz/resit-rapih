@@ -68,6 +68,95 @@ impl AiProvider {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AntiBanPreset {
+    #[default]
+    StandardSafe,
+    StrictWarmup,
+    Custom,
+}
+
+impl AntiBanPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            AntiBanPreset::StandardSafe => "Standar Aman (Rekomendasi)",
+            AntiBanPreset::StrictWarmup => "Ekstra Ketat (Nomor WA Baru)",
+            AntiBanPreset::Custom => "Kustom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WahaAntiBanConfig {
+    pub preset: AntiBanPreset,
+    pub verify_contact_exists: bool,
+    pub send_seen_and_typing: bool,
+    pub randomize_delays: bool,
+    pub enforce_rate_limits: bool,
+    pub vary_greeting_closing: bool,
+    pub sanitize_urls_anti_spam: bool,
+    pub prevent_duplicate_send: bool,
+    pub circuit_breaker_enabled: bool,
+    pub max_per_minute: u32,
+    pub max_per_hour: u32,
+    pub max_per_day: u32,
+    pub same_chat_min_secs: u64,
+    pub same_chat_max_secs: u64,
+    pub diff_chat_min_secs: u64,
+    pub diff_chat_max_secs: u64,
+}
+
+impl Default for WahaAntiBanConfig {
+    fn default() -> Self {
+        Self {
+            preset: AntiBanPreset::StandardSafe,
+            verify_contact_exists: true,
+            send_seen_and_typing: true,
+            randomize_delays: true,
+            enforce_rate_limits: true,
+            vary_greeting_closing: true,
+            sanitize_urls_anti_spam: true,
+            prevent_duplicate_send: true,
+            circuit_breaker_enabled: true,
+            max_per_minute: 6,
+            max_per_hour: 35,
+            max_per_day: 150,
+            same_chat_min_secs: 4,
+            same_chat_max_secs: 8,
+            diff_chat_min_secs: 12,
+            diff_chat_max_secs: 24,
+        }
+    }
+}
+
+impl WahaAntiBanConfig {
+    pub fn apply_preset(&mut self, preset: AntiBanPreset) {
+        self.preset = preset;
+        match preset {
+            AntiBanPreset::StandardSafe => {
+                self.max_per_minute = 6;
+                self.max_per_hour = 35;
+                self.max_per_day = 150;
+                self.same_chat_min_secs = 4;
+                self.same_chat_max_secs = 8;
+                self.diff_chat_min_secs = 12;
+                self.diff_chat_max_secs = 24;
+            }
+            AntiBanPreset::StrictWarmup => {
+                self.max_per_minute = 3;
+                self.max_per_hour = 18;
+                self.max_per_day = 70;
+                self.same_chat_min_secs = 6;
+                self.same_chat_max_secs = 12;
+                self.diff_chat_min_secs = 20;
+                self.diff_chat_max_secs = 38;
+            }
+            AntiBanPreset::Custom => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WahaConfig {
@@ -78,6 +167,8 @@ pub struct WahaConfig {
     pub humanize_typing: bool,
     pub auto_prompt_after_rename: bool,
     pub caption_template: String,
+    #[serde(default)]
+    pub anti_ban: WahaAntiBanConfig,
 }
 
 impl Default for WahaConfig {
@@ -90,6 +181,7 @@ impl Default for WahaConfig {
             humanize_typing: true,
             auto_prompt_after_rename: true,
             caption_template: DEFAULT_WAHA_CAPTION_TEMPLATE.to_string(),
+            anti_ban: WahaAntiBanConfig::default(),
         }
     }
 }
@@ -100,6 +192,14 @@ pub struct TeacherContact {
     pub name: String,
     pub phone: String,
     pub student_keywords: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuardianMapping {
+    pub sender_keyword: String,
+    pub student_name: String,
+    pub class_or_note: String,
 }
 
 fn default_true() -> bool {
@@ -122,6 +222,8 @@ pub struct AppConfig {
     pub output_root_folder: Option<PathBuf>,
     #[serde(default)]
     pub scan_subfolders: bool,
+    #[serde(default = "default_true")]
+    pub auto_export_recap: bool,
     pub theme: ThemeMode,
     pub reduced_motion: bool,
     pub ocr_mode: OcrMode,
@@ -134,6 +236,8 @@ pub struct AppConfig {
     pub last_folder: Option<PathBuf>,
     pub waha: WahaConfig,
     pub teachers: Vec<TeacherContact>,
+    #[serde(default)]
+    pub guardian_mappings: Vec<GuardianMapping>,
 }
 
 impl Default for AppConfig {
@@ -144,6 +248,7 @@ impl Default for AppConfig {
             subfolder_template: DEFAULT_SUBFOLDER_TEMPLATE.to_string(),
             output_root_folder: None,
             scan_subfolders: false,
+            auto_export_recap: true,
             theme: ThemeMode::Light,
             reduced_motion: false,
             ocr_mode: OcrMode::OfflineOnly,
@@ -156,6 +261,7 @@ impl Default for AppConfig {
             last_folder: None,
             waha: WahaConfig::default(),
             teachers: Vec::new(),
+            guardian_mappings: Vec::new(),
         }
     }
 }
@@ -176,6 +282,10 @@ impl AppConfig {
 
     pub fn undo_history_path() -> PathBuf {
         Self::config_dir().join("undo_history.json")
+    }
+
+    pub fn waha_ledger_path() -> PathBuf {
+        Self::config_dir().join("waha_ledger.json")
     }
 
     pub fn load() -> Self {

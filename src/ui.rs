@@ -1,8 +1,14 @@
 use crate::config::{
-    AiProvider, AppConfig, OcrMode, TeacherContact, ThemeMode, DEFAULT_SUBFOLDER_TEMPLATE,
-    DEFAULT_WAHA_CAPTION_TEMPLATE,
+    AiProvider, AntiBanPreset, AppConfig, GuardianMapping, OcrMode, TeacherContact, ThemeMode,
+    DEFAULT_SUBFOLDER_TEMPLATE, DEFAULT_WAHA_CAPTION_TEMPLATE,
 };
-use crate::extractor::{extract_document, ExtractionOutcome, ExtractionSource, ThumbnailData};
+use crate::duplicates::{detect_duplicates, DuplicateCandidate};
+use crate::exporter::{
+    export_rekap_csv, export_rekap_xlsx, update_auto_recap, RekapRow, AUTO_RECAP_XLSX_NAME,
+};
+use crate::extractor::{
+    compute_file_sha256, extract_document, ExtractionOutcome, ExtractionSource, ThumbnailData,
+};
 use crate::lucian_ui::{
     install_fonts, mono, mono_font, paint_avatar, paint_brand_mark, paint_dashed_rounded_rect,
     paint_hairline, paint_icon, paint_mini_doc_badge, paint_progress_ring, regular, regular_font,
@@ -10,23 +16,29 @@ use crate::lucian_ui::{
     ux_kbd_badge, ux_kv_tile, ux_modal, ux_radio, ux_segmented_tabs, ux_status_pill, ux_switch,
     ux_teacher_picker, SegTab, ToastKind, ToastState, UxButton, UxIcon, UxModalConfig, UxTokens,
 };
-use crate::parser::{match_teacher_index, ParsedReceipt};
-use crate::platform;
+use crate::parser::{
+    format_currency_total, match_teacher_index_with_guardians, parse_currency_and_value,
+    ParsedReceipt,
+};
+use crate::platform::{self, ClipboardPayload};
 use crate::renamer::{
     execute_renames, format_subfolder_display, is_already_in_target_location,
     render_target_filename, render_target_subfolder, resolve_batch_targets, undo_last_batch,
     UndoHistory,
 };
 use crate::waha::{
-    normalize_wa_chat_id, render_waha_caption, send_receipt_via_waha, test_waha_connection,
+    execute_waha_batch_safe, normalize_wa_chat_id, now_epoch_secs, render_waha_caption,
+    test_waha_connection, WahaBatchEvent, WahaBatchJob, WahaBatchReport, WahaHistoryStatus,
+    WahaJobOutcome, WahaLedger, WahaSendOptions,
 };
 use crate::watcher::{is_supported_receipt_file, FolderWatcher, RecentRenames};
+use chrono::Local;
 use eframe::egui::{
     self, text::LayoutJob, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Order, Pos2,
     Rect, Sense, Stroke, StrokeKind, TextFormat, Vec2,
 };
 use egui_extras::{Column, TableBuilder};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -145,6 +157,7 @@ pub enum SettingsTab {
     FolderAndArchive,
     OcrAndAi,
     WahaAndTeachers,
+    WahaHistory,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -161,6 +174,8 @@ pub enum WahaItemSendState {
     Pending,
     Sending,
     Sent(String),
+    Deferred(String),
+    SkippedDuplicate(String),
     Failed(String),
 }
 
@@ -168,6 +183,7 @@ pub struct WahaSendEntry {
     pub item_id: u64,
     pub file_path: PathBuf,
     pub filename: String,
+    pub file_sha256: String,
     pub parsed: ParsedReceipt,
     pub raw_text: String,
     pub selected: bool,
@@ -189,6 +205,7 @@ pub struct WahaSendModalState {
     pub sending_total: usize,
     pub sending_label: String,
     pub summary_msg: Option<(bool, String)>,
+    pub force_resend: bool,
     open_picker_id: Option<Id>,
     picker_search: String,
 }
@@ -208,6 +225,8 @@ pub struct QueueItem {
     pub selected: bool,
     pub status: ItemStatus,
     pub wa_sent_to: Option<String>,
+    pub file_sha256: String,
+    pub duplicate_of: Option<String>,
 }
 
 struct ScannedItemMsg {
@@ -229,18 +248,24 @@ enum WorkerMsg {
 enum WahaMsg {
     TestResult(Result<String, String>),
     SendProgress {
+        from_retry_tab: bool,
         entry_idx: usize,
         done: usize,
         total: usize,
         label: String,
     },
     SendItemResult {
+        from_retry_tab: bool,
         entry_idx: usize,
         item_id: u64,
         recipient_label: String,
-        result: Result<String, String>,
+        outcome: WahaJobOutcome,
     },
-    SendFinished,
+    LedgerUpdated(Box<WahaLedger>),
+    SendFinished {
+        from_retry_tab: bool,
+        report: WahaBatchReport,
+    },
 }
 
 struct ScanProgress {
@@ -253,6 +278,8 @@ pub struct ResitRapihApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
     pub history_path: PathBuf,
+    pub waha_ledger_path: PathBuf,
+    pub waha_ledger: WahaLedger,
     pub active_folder: Option<PathBuf>,
     pub items: Vec<QueueItem>,
     pub selected_item_id: Option<u64>,
@@ -262,6 +289,7 @@ pub struct ResitRapihApp {
     pub settings_tab: SettingsTab,
     pub waha_modal: WahaSendModalState,
     pub waha_test_state: WahaTestState,
+    explorer_menu_registered: bool,
     show_api_key: bool,
     show_waha_api_key: bool,
     new_alias_from: String,
@@ -270,6 +298,11 @@ pub struct ResitRapihApp {
     new_teacher_phone: String,
     new_teacher_keywords: String,
     new_teacher_error: Option<String>,
+    new_guardian_sender: String,
+    new_guardian_student: String,
+    new_guardian_note: String,
+    waha_retry_in_progress: bool,
+    waha_retry_label: String,
     next_id: u64,
     worker_tx: Sender<WorkerMsg>,
     worker_rx: Receiver<WorkerMsg>,
@@ -289,30 +322,52 @@ pub struct ResitRapihApp {
 
 impl ResitRapihApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::new_with_paths(cc, Vec::new())
+    }
+
+    pub fn new_with_paths(cc: &eframe::CreationContext<'_>, startup_paths: Vec<PathBuf>) -> Self {
         let config = AppConfig::load();
         let config_path = AppConfig::config_path();
         let history_path = AppConfig::undo_history_path();
-        let mut app = Self::build(config, config_path, history_path);
+        let waha_ledger_path = AppConfig::waha_ledger_path();
+        let mut app = Self::build(config, config_path, history_path, waha_ledger_path);
         app.ensure_fonts(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
+        if !startup_paths.is_empty() {
+            if startup_paths.len() == 1 && startup_paths[0].is_dir() {
+                app.scan_folder(startup_paths[0].clone(), &cc.egui_ctx);
+            } else {
+                app.add_files(startup_paths, false, &cc.egui_ctx);
+            }
+        }
         app
     }
 
     pub fn new_for_test(config: AppConfig, config_path: PathBuf, history_path: PathBuf) -> Self {
-        Self::build(config, config_path, history_path)
+        let waha_ledger_path = config_path.with_file_name("waha_ledger.json");
+        Self::build(config, config_path, history_path, waha_ledger_path)
     }
 
-    fn build(config: AppConfig, config_path: PathBuf, history_path: PathBuf) -> Self {
+    fn build(
+        config: AppConfig,
+        config_path: PathBuf,
+        history_path: PathBuf,
+        waha_ledger_path: PathBuf,
+    ) -> Self {
         let (worker_tx, worker_rx) = mpsc::channel();
         let (waha_tx, waha_rx) = mpsc::channel();
         let (watch_tx, watch_rx) = mpsc::channel();
         let undo_last_count = UndoHistory::load_from(&history_path).last_batch_len();
+        let waha_ledger = WahaLedger::load_from(&waha_ledger_path);
         let active_folder = config.last_folder.clone().filter(|p| p.is_dir());
+        let explorer_menu_registered = platform::is_explorer_menu_registered();
 
         Self {
             config,
             config_path,
             history_path,
+            waha_ledger_path,
+            waha_ledger,
             active_folder,
             items: Vec::new(),
             selected_item_id: None,
@@ -322,6 +377,7 @@ impl ResitRapihApp {
             settings_tab: SettingsTab::FolderAndArchive,
             waha_modal: WahaSendModalState::default(),
             waha_test_state: WahaTestState::Idle,
+            explorer_menu_registered,
             show_api_key: false,
             show_waha_api_key: false,
             new_alias_from: String::new(),
@@ -330,6 +386,11 @@ impl ResitRapihApp {
             new_teacher_phone: String::new(),
             new_teacher_keywords: String::new(),
             new_teacher_error: None,
+            new_guardian_sender: String::new(),
+            new_guardian_student: String::new(),
+            new_guardian_note: String::new(),
+            waha_retry_in_progress: false,
+            waha_retry_label: String::new(),
             next_id: 1,
             worker_tx,
             worker_rx,
@@ -411,6 +472,11 @@ impl ResitRapihApp {
             .to_string();
         let id = self.next_id;
         self.next_id += 1;
+        let file_sha256 = if path.is_file() {
+            compute_file_sha256(&path)
+        } else {
+            String::new()
+        };
         let (target_subfolder, target_dir) = self.compute_target_location(&path, &parsed);
         let item = QueueItem {
             id,
@@ -427,9 +493,151 @@ impl ResitRapihApp {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            file_sha256,
+            duplicate_of: None,
         };
         self.items.push(item);
         self.recompute_targets();
+    }
+
+    pub fn build_rekap_rows(&self) -> Vec<RekapRow> {
+        self.items
+            .iter()
+            .map(|item| {
+                let status_label = if item.wa_sent_to.is_some() {
+                    "Terkirim WA"
+                } else if item.duplicate_of.is_some() && !item.status.is_done() {
+                    "Duplikat"
+                } else {
+                    item.status.label()
+                };
+                RekapRow::from_receipt(
+                    &item.parsed,
+                    status_label,
+                    item.wa_sent_to.as_deref(),
+                    &item.original_name,
+                    &item.path,
+                )
+            })
+            .collect()
+    }
+
+    pub fn maybe_auto_export_recap(&mut self) {
+        if !self.config.auto_export_recap || self.items.is_empty() {
+            return;
+        }
+        let Some(root) = self
+            .config
+            .output_root_folder
+            .clone()
+            .or_else(|| self.active_folder.clone())
+        else {
+            return;
+        };
+        let rows = self.build_rekap_rows();
+        if let Err(e) = update_auto_recap(&root, &rows) {
+            self.push_toast(
+                ToastKind::Error,
+                format!("Gagal memperbarui rekap otomatis: {e}"),
+                false,
+            );
+        }
+    }
+
+    fn export_rekap_manual(&mut self) {
+        if self.items.is_empty() {
+            self.push_toast(
+                ToastKind::Info,
+                "Belum ada data resit di antrean untuk diekspor.",
+                false,
+            );
+            return;
+        }
+        let default_name = format!("Rekap_Resit_{}.xlsx", Local::now().format("%Y-%m"));
+        let start_dir = self
+            .config
+            .output_root_folder
+            .as_deref()
+            .or(self.active_folder.as_deref());
+        let Some(mut target_path) = platform::pick_save_rekap_file(start_dir, &default_name) else {
+            return;
+        };
+        let ext = target_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext.is_empty() {
+            target_path.set_extension("xlsx");
+        }
+        let rows = self.build_rekap_rows();
+        let res = if target_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+        {
+            export_rekap_csv(&target_path, &rows)
+        } else {
+            export_rekap_xlsx(&target_path, &rows)
+        };
+        match res {
+            Ok(()) => {
+                let name = target_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(AUTO_RECAP_XLSX_NAME);
+                self.push_toast(
+                    ToastKind::Success,
+                    format!("Rekap {} resit berhasil diekspor ke {name}", rows.len()),
+                    false,
+                );
+            }
+            Err(e) => self.push_toast(ToastKind::Error, e, false),
+        }
+    }
+
+    pub fn paste_from_clipboard(&mut self, ctx: &egui::Context) {
+        match platform::read_clipboard_payload() {
+            Ok(ClipboardPayload::Files(paths)) => {
+                let n = paths.len();
+                self.add_files(paths, false, ctx);
+                self.push_toast(
+                    ToastKind::Success,
+                    format!("{n} file dari clipboard ditambahkan & sedang dipindai\u{2026}"),
+                    false,
+                );
+            }
+            Ok(ClipboardPayload::ImageRgba {
+                width,
+                height,
+                rgba,
+            }) => {
+                match platform::save_clipboard_image_to_inbox(
+                    width,
+                    height,
+                    rgba,
+                    self.active_folder.as_deref(),
+                ) {
+                    Ok(saved_path) => {
+                        self.add_files(vec![saved_path], false, ctx);
+                        self.push_toast(
+                            ToastKind::Success,
+                            "Gambar dari clipboard ditambahkan & sedang dipindai\u{2026}",
+                            false,
+                        );
+                    }
+                    Err(e) => self.push_toast(ToastKind::Error, e, false),
+                }
+            }
+            Ok(ClipboardPayload::Empty) => {
+                self.push_toast(
+                    ToastKind::Info,
+                    "Clipboard kosong atau tidak berisi gambar / file struk (PDF, JPG, PNG).",
+                    false,
+                );
+            }
+            Err(e) => self.push_toast(ToastKind::Error, e, false),
+        }
     }
 
     pub fn open_waha_send_modal_for_items(&mut self, item_ids: &[u64]) {
@@ -438,8 +646,12 @@ impl ResitRapihApp {
             let Some(item) = self.items.iter().find(|i| i.id == id) else {
                 continue;
             };
-            let teacher_idx =
-                match_teacher_index(&self.config.teachers, &item.parsed, &item.raw_text);
+            let teacher_idx = match_teacher_index_with_guardians(
+                &self.config.teachers,
+                &item.parsed,
+                &item.raw_text,
+                &self.config.guardian_mappings,
+            );
             let teacher_name = teacher_idx
                 .and_then(|idx| self.config.teachers.get(idx))
                 .map(|t| t.name.as_str())
@@ -454,6 +666,7 @@ impl ResitRapihApp {
                 item_id: item.id,
                 file_path: item.path.clone(),
                 filename: item.original_name.clone(),
+                file_sha256: item.file_sha256.clone(),
                 parsed: item.parsed.clone(),
                 raw_text: item.raw_text.clone(),
                 selected: true,
@@ -479,6 +692,7 @@ impl ResitRapihApp {
             sending_total: 0,
             sending_label: String::new(),
             summary_msg: None,
+            force_resend: false,
             open_picker_id: None,
             picker_search: String::new(),
         };
@@ -744,6 +958,8 @@ impl ResitRapihApp {
                                 selected,
                                 status,
                                 wa_sent_to: None,
+                                file_sha256: out.file_sha256,
+                                duplicate_of: None,
                             }
                         }
                         Err(err) => {
@@ -767,6 +983,8 @@ impl ResitRapihApp {
                                 selected: false,
                                 status: ItemStatus::Error(err),
                                 wa_sent_to: None,
+                                file_sha256: String::new(),
+                                duplicate_of: None,
                             }
                         }
                     };
@@ -817,74 +1035,141 @@ impl ResitRapihApp {
                         Err(err_msg) => WahaTestState::Err(err_msg),
                     };
                 }
+                WahaMsg::LedgerUpdated(updated) => {
+                    self.waha_ledger = *updated;
+                }
                 WahaMsg::SendProgress {
+                    from_retry_tab,
                     entry_idx,
                     done,
                     total,
                     label,
                 } => {
-                    self.waha_modal.sending_in_progress = true;
-                    self.waha_modal.sending_done = done;
-                    self.waha_modal.sending_total = total;
-                    self.waha_modal.sending_label = label;
-                    if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
-                        entry.send_state = WahaItemSendState::Sending;
+                    if from_retry_tab {
+                        self.waha_retry_in_progress = true;
+                        self.waha_retry_label = label;
+                    } else {
+                        self.waha_modal.sending_in_progress = true;
+                        self.waha_modal.sending_done = done;
+                        self.waha_modal.sending_total = total;
+                        self.waha_modal.sending_label = label;
+                        if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                            entry.send_state = WahaItemSendState::Sending;
+                        }
                     }
                 }
                 WahaMsg::SendItemResult {
+                    from_retry_tab,
                     entry_idx,
                     item_id,
                     recipient_label,
-                    result,
-                } => match result {
-                    Ok(ok_detail) => {
-                        if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
-                            entry.send_state = WahaItemSendState::Sent(ok_detail);
-                            entry.selected = false;
+                    outcome,
+                } => match outcome {
+                    WahaJobOutcome::Sent(ok_detail) => {
+                        if !from_retry_tab {
+                            if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                                entry.send_state = WahaItemSendState::Sent(ok_detail);
+                                entry.selected = false;
+                            }
                         }
-                        if let Some(item) = self.items.iter_mut().find(|i| i.id == item_id) {
-                            item.wa_sent_to = Some(recipient_label);
+                        if item_id > 0 {
+                            if let Some(item) = self.items.iter_mut().find(|i| i.id == item_id) {
+                                item.wa_sent_to = Some(recipient_label);
+                            }
                         }
                     }
-                    Err(err_msg) => {
-                        if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
-                            entry.send_state = WahaItemSendState::Failed(err_msg);
+                    WahaJobOutcome::Deferred(reason) => {
+                        if !from_retry_tab {
+                            if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                                entry.send_state = WahaItemSendState::Deferred(reason);
+                            }
+                        }
+                    }
+                    WahaJobOutcome::SkippedDuplicate(reason) => {
+                        if !from_retry_tab {
+                            if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                                entry.send_state = WahaItemSendState::SkippedDuplicate(reason);
+                            }
+                        }
+                    }
+                    WahaJobOutcome::Failed(err_msg) => {
+                        if !from_retry_tab {
+                            if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                                entry.send_state = WahaItemSendState::Failed(err_msg);
+                            }
                         }
                     }
                 },
-                WahaMsg::SendFinished => {
-                    self.waha_modal.sending_in_progress = false;
-                    self.waha_modal.sending_done = self.waha_modal.sending_total;
-                    let sent_n = self
-                        .waha_modal
-                        .entries
-                        .iter()
-                        .filter(|e| matches!(e.send_state, WahaItemSendState::Sent(_)))
-                        .count();
-                    let fail_n = self
-                        .waha_modal
-                        .entries
-                        .iter()
-                        .filter(|e| matches!(e.send_state, WahaItemSendState::Failed(_)))
-                        .count();
-                    if fail_n == 0 && sent_n > 0 {
-                        let msg = format!("Berhasil mengirim {sent_n} resit ke Guru via WAHA.");
-                        self.waha_modal.summary_msg = Some((true, msg.clone()));
-                        self.push_toast(ToastKind::Success, msg, false);
-                    } else if fail_n > 0 {
-                        let first_err = self
-                            .waha_modal
-                            .entries
-                            .iter()
-                            .find_map(|e| match &e.send_state {
-                                WahaItemSendState::Failed(m) => Some(m.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        let msg =
-                            format!("Terkirim {sent_n} resit, gagal {fail_n} resit: {first_err}");
-                        self.waha_modal.summary_msg = Some((false, msg.clone()));
-                        self.push_toast(ToastKind::Error, msg, false);
+                WahaMsg::SendFinished {
+                    from_retry_tab,
+                    report,
+                } => {
+                    if from_retry_tab {
+                        self.waha_retry_in_progress = false;
+                        self.waha_retry_label.clear();
+                        let summary = format!(
+                            "Kirim ulang selesai: {} terkirim, {} tertunda, {} gagal.",
+                            report.sent, report.deferred, report.failed
+                        );
+                        let kind = if report.failed > 0 {
+                            ToastKind::Error
+                        } else if report.sent > 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Info
+                        };
+                        self.push_toast(kind, summary, false);
+                    } else {
+                        self.waha_modal.sending_in_progress = false;
+                        self.waha_modal.sending_done = self.waha_modal.sending_total;
+                        if report.failed == 0
+                            && report.deferred == 0
+                            && report.skipped_duplicate == 0
+                            && report.sent > 0
+                        {
+                            let msg = format!(
+                                "Berhasil mengirim {} resit ke Guru via WAHA.",
+                                report.sent
+                            );
+                            self.waha_modal.summary_msg = Some((true, msg.clone()));
+                            self.push_toast(ToastKind::Success, msg, false);
+                        } else {
+                            let mut parts = Vec::new();
+                            if report.sent > 0 {
+                                parts.push(format!("terkirim {}", report.sent));
+                            }
+                            if report.deferred > 0 {
+                                parts.push(format!(
+                                    "tertunda {} (cek tab Riwayat WAHA)",
+                                    report.deferred
+                                ));
+                            }
+                            if report.skipped_duplicate > 0 {
+                                parts.push(format!(
+                                    "dilewati {} (baru dikirim <10 mnt)",
+                                    report.skipped_duplicate
+                                ));
+                            }
+                            if report.failed > 0 {
+                                parts.push(format!("gagal {}", report.failed));
+                            }
+                            let msg = format!("Ringkasan WAHA: {}.", parts.join(", "));
+                            let is_ok = report.failed == 0 && report.sent > 0;
+                            self.waha_modal.summary_msg = Some((is_ok, msg.clone()));
+                            self.push_toast(
+                                if report.failed > 0 {
+                                    ToastKind::Error
+                                } else {
+                                    ToastKind::Info
+                                },
+                                msg,
+                                false,
+                            );
+                        }
+                    }
+
+                    if report.sent > 0 {
+                        self.maybe_auto_export_recap();
                     }
                 }
             }
@@ -1002,6 +1287,29 @@ impl ResitRapihApp {
         for (item, target) in self.items.iter_mut().zip(resolved) {
             item.target_name = target;
         }
+
+        let dup_candidates: Vec<DuplicateCandidate<'_>> = self
+            .items
+            .iter()
+            .zip(plan_inputs.iter())
+            .map(
+                |(item, (_, target_dir, base_target, _))| DuplicateCandidate {
+                    original_name: &item.original_name,
+                    path: &item.path,
+                    target_dir,
+                    base_target_name: base_target,
+                    file_sha256: &item.file_sha256,
+                    parsed: &item.parsed,
+                },
+            )
+            .collect();
+        let dup_results = detect_duplicates(&dup_candidates);
+        for (item, new_dup) in self.items.iter_mut().zip(dup_results) {
+            if item.duplicate_of.is_none() && new_dup.is_some() && !item.status.is_done() {
+                item.selected = false;
+            }
+            item.duplicate_of = new_dup;
+        }
     }
 
     pub fn rename_selected(&mut self) {
@@ -1097,6 +1405,10 @@ impl ResitRapihApp {
                 ),
                 self.undo_last_count > 0,
             );
+        }
+
+        if ok_count > 0 {
+            self.maybe_auto_export_recap();
         }
 
         if !renamed_student_fee_ids.is_empty() && self.config.waha.auto_prompt_after_rename {
@@ -1255,7 +1567,7 @@ impl ResitRapihApp {
                         matches!(
                             item.status,
                             ItemStatus::NeedsReview(_) | ItemStatus::Error(_)
-                        )
+                        ) || (item.duplicate_of.is_some() && !item.status.is_done())
                     }
                     StatusFilter::Done => item.status.is_done(),
                 };
@@ -1457,18 +1769,20 @@ impl ResitRapihApp {
         }
 
         let any_text_focused = ctx.memory(|m| m.focused().is_some());
-        let (ctrl_o, ctrl_r, ctrl_z, esc, arrow_down, arrow_up, key_j, key_k) = ctx.input(|i| {
-            (
-                i.modifiers.command && i.key_pressed(egui::Key::O),
-                i.modifiers.command && i.key_pressed(egui::Key::R),
-                i.modifiers.command && i.key_pressed(egui::Key::Z),
-                i.key_pressed(egui::Key::Escape),
-                !i.modifiers.any() && i.key_pressed(egui::Key::ArrowDown),
-                !i.modifiers.any() && i.key_pressed(egui::Key::ArrowUp),
-                !i.modifiers.any() && i.key_pressed(egui::Key::J),
-                !i.modifiers.any() && i.key_pressed(egui::Key::K),
-            )
-        });
+        let (ctrl_o, ctrl_r, ctrl_z, ctrl_v, esc, arrow_down, arrow_up, key_j, key_k) =
+            ctx.input(|i| {
+                (
+                    i.modifiers.command && i.key_pressed(egui::Key::O),
+                    i.modifiers.command && i.key_pressed(egui::Key::R),
+                    i.modifiers.command && i.key_pressed(egui::Key::Z),
+                    i.modifiers.command && i.key_pressed(egui::Key::V),
+                    i.key_pressed(egui::Key::Escape),
+                    !i.modifiers.any() && i.key_pressed(egui::Key::ArrowDown),
+                    !i.modifiers.any() && i.key_pressed(egui::Key::ArrowUp),
+                    !i.modifiers.any() && i.key_pressed(egui::Key::J),
+                    !i.modifiers.any() && i.key_pressed(egui::Key::K),
+                )
+            });
 
         if esc {
             if self.waha_modal.open && self.waha_modal.open_picker_id.is_some() {
@@ -1513,6 +1827,9 @@ impl ResitRapihApp {
         if ctrl_z && !any_text_focused && self.undo_last_count > 0 {
             self.perform_undo();
         }
+        if ctrl_v && !any_text_focused && !self.settings_open && !self.waha_modal.open {
+            self.paste_from_clipboard(ctx);
+        }
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &UxTokens) {
@@ -1524,8 +1841,10 @@ impl ResitRapihApp {
         let mut open_settings_tab: Option<SettingsTab> = None;
         let mut pick_folder_clicked = false;
         let mut add_files_clicked = false;
+        let mut paste_clicked = false;
         let mut rescan_clicked = false;
         let mut watch_next: Option<bool> = None;
+        let pending_waha_n = self.waha_ledger.pending_or_failed_count();
 
         egui::Sides::new().show(
             ui,
@@ -1539,7 +1858,7 @@ impl ResitRapihApp {
 
                 // Clickable Active Folder Pill (compact folder name; full path on hover)
                 if let Some(folder) = &folder_clone {
-                    let display = folder_badge_name(folder, 16);
+                    let display = folder_badge_name(folder, 12);
                     let pill_resp = UxButton::secondary(&display)
                         .icon(UxIcon::Folder)
                         .min_size(Vec2::new(0.0, 28.0))
@@ -1564,16 +1883,16 @@ impl ResitRapihApp {
                     Stroke::new(1.0_f32, t.line),
                 );
 
-                if UxButton::secondary("Pilih Folder")
+                if UxButton::secondary("Folder")
                     .icon(UxIcon::Folder)
                     .show(ui, t)
-                    .on_hover_text("Buka folder struk dan tagihan (Ctrl+O)")
+                    .on_hover_text("Pilih folder struk dan tagihan (Ctrl+O)")
                     .clicked()
                 {
                     pick_folder_clicked = true;
                 }
 
-                if UxButton::secondary("Tambah File")
+                if UxButton::secondary("File")
                     .icon(UxIcon::FilePlus)
                     .show(ui, t)
                     .on_hover_text("Tambahkan satu atau beberapa file PDF, JPG, PNG")
@@ -1582,7 +1901,16 @@ impl ResitRapihApp {
                     add_files_clicked = true;
                 }
 
-                if UxButton::secondary("Pindai Ulang")
+                if UxButton::secondary("Tempel")
+                    .icon(UxIcon::Clipboard)
+                    .show(ui, t)
+                    .on_hover_text("Tempel screenshot gambar atau file dari clipboard (Ctrl+V)")
+                    .clicked()
+                {
+                    paste_clicked = true;
+                }
+
+                if UxButton::secondary("Pindai")
                     .icon(UxIcon::Refresh)
                     .enabled(self.active_folder.is_some() && self.scan_progress.is_none())
                     .show(ui, t)
@@ -1635,14 +1963,17 @@ impl ResitRapihApp {
                 }
 
                 let mut waha_btn = UxButton::secondary("WAHA & Guru").icon(UxIcon::Send);
-                if waha_configured {
+                if pending_waha_n > 0 {
+                    waha_btn = waha_btn.dot(t.warn_dot);
+                } else if waha_configured {
                     waha_btn = waha_btn.dot(t.mint_dot);
                 }
-                if waha_btn
-                    .show(ui, t)
-                    .on_hover_text("Atur koneksi WhatsApp WAHA dan daftar kontak Guru")
-                    .clicked()
-                {
+                let waha_tip = if pending_waha_n > 0 {
+                    format!("Atur WAHA, Anti-Ban, dan Guru ({pending_waha_n} resit tertunda/gagal di Riwayat WAHA)")
+                } else {
+                    "Atur koneksi WhatsApp WAHA, Anti-Ban, dan daftar kontak Guru".to_string()
+                };
+                if waha_btn.show(ui, t).on_hover_text(waha_tip).clicked() {
                     open_settings_tab = Some(SettingsTab::WahaAndTeachers);
                 }
             },
@@ -1658,6 +1989,9 @@ impl ResitRapihApp {
             if !picked.is_empty() {
                 self.add_files(picked, false, ctx);
             }
+        }
+        if paste_clicked {
+            self.paste_from_clipboard(ctx);
         }
         if rescan_clicked {
             if let Some(dir) = self.active_folder.clone() {
@@ -1943,21 +2277,55 @@ impl ResitRapihApp {
                 paint_hairline(ui, t.line);
                 ui.add_space(7.0);
 
-                // Row 3: #416 Sliding Pill Segmented Tabs + Search Box
+                // Row 3: #416 Sliding Pill Segmented Tabs + Live Currency Summary + Search Box
                 let total_n = self.items.len();
                 let ready_n = self
                     .items
                     .iter()
-                    .filter(|i| matches!(i.status, ItemStatus::Ready))
+                    .filter(|i| matches!(i.status, ItemStatus::Ready) && i.duplicate_of.is_none())
+                    .count();
+                let dup_n = self
+                    .items
+                    .iter()
+                    .filter(|i| i.duplicate_of.is_some() && !i.status.is_done())
                     .count();
                 let review_n = self
                     .items
                     .iter()
                     .filter(|i| {
                         matches!(i.status, ItemStatus::NeedsReview(_) | ItemStatus::Error(_))
+                            || (i.duplicate_of.is_some() && !i.status.is_done())
                     })
                     .count();
                 let done_n = self.items.iter().filter(|i| i.status.is_done()).count();
+
+                // Compute live currency totals for currently visible items
+                let visible_indices = self.visible_item_indices();
+                let mut totals_all: BTreeMap<String, f64> = BTreeMap::new();
+                let mut totals_fee: BTreeMap<String, f64> = BTreeMap::new();
+                let mut totals_other: BTreeMap<String, f64> = BTreeMap::new();
+                for &v_idx in &visible_indices {
+                    let item = &self.items[v_idx];
+                    if let Some((cur, val)) = parse_currency_and_value(&item.parsed.amount) {
+                        let key = if cur.is_empty() {
+                            if item.parsed.currency.trim().is_empty() {
+                                "-".to_string()
+                            } else {
+                                item.parsed.currency.trim().to_string()
+                            }
+                        } else {
+                            cur
+                        };
+                        *totals_all.entry(key.clone()).or_insert(0.0) += val;
+                        if item.parsed.is_student_fee
+                            || item.parsed.category.eq_ignore_ascii_case("Yuran Siswa")
+                        {
+                            *totals_fee.entry(key).or_insert(0.0) += val;
+                        } else {
+                            *totals_other.entry(key).or_insert(0.0) += val;
+                        }
+                    }
+                }
 
                 ui.horizontal(|ui| {
                     let mut filter_idx = self.status_filter.to_index();
@@ -1983,8 +2351,67 @@ impl ResitRapihApp {
                         self.status_filter = StatusFilter::from_index(filter_idx);
                     }
 
+                    if dup_n > 0 {
+                        let dup_resp = ux_status_pill(
+                            ui,
+                            &format!("{dup_n} duplikat"),
+                            t.warn_fg,
+                            t.warn_bg,
+                            t.warn_dot,
+                            t,
+                        )
+                        .on_hover_text(
+                            "Ada resit terindikasi ganda (otomatis tidak dicentang). Klik untuk lihat di tab Perlu Cek.",
+                        );
+                        if dup_resp.clicked() {
+                            self.status_filter = StatusFilter::NeedsReview;
+                        }
+                    }
+
+                    if !totals_all.is_empty() {
+                        let summary_parts: Vec<String> = totals_all
+                            .iter()
+                            .map(|(cur, sum)| format_currency_total(cur, *sum))
+                            .collect();
+                        let summary_text = format!("Total: {}", summary_parts.join(" · "));
+
+                        let mut hover_lines = vec![format!(
+                            "Ringkasan nominal ({} dokumen tampil):",
+                            visible_indices.len()
+                        )];
+                        if !totals_fee.is_empty() {
+                            let fee_parts: Vec<String> = totals_fee
+                                .iter()
+                                .map(|(c, v)| format_currency_total(c, *v))
+                                .collect();
+                            hover_lines.push(format!("Yuran Siswa: {}", fee_parts.join(" · ")));
+                        }
+                        if !totals_other.is_empty() {
+                            let other_parts: Vec<String> = totals_other
+                                .iter()
+                                .map(|(c, v)| format_currency_total(c, *v))
+                                .collect();
+                            hover_lines
+                                .push(format!("Tagihan & Belanja: {}", other_parts.join(" · ")));
+                        }
+                        let hover_tip = hover_lines.join("\n");
+
+                        let pill = egui::Frame::new()
+                            .fill(t.surface_2)
+                            .stroke(Stroke::new(1.0_f32, t.line))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(9, 5))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(mono(&summary_text, 11.2, t.accent))
+                                        .truncate(),
+                                );
+                            });
+                        pill.response.on_hover_text(hover_tip);
+                    }
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let search_w = 270.0;
+                        let search_w = 232.0;
                         egui::Frame::new()
                             .fill(t.surface_2)
                             .stroke(Stroke::new(1.0_f32, t.line))
@@ -2201,14 +2628,14 @@ impl ResitRapihApp {
 
                             ui.add_space(18.0);
                             ui.horizontal(|ui| {
-                                let btn_group_w = 148.0 + 10.0 + 142.0;
+                                let btn_group_w = 136.0 + 10.0 + 132.0 + 10.0 + 150.0;
                                 let side_pad = ((ui.available_width() - btn_group_w) * 0.5).max(0.0);
                                 ui.add_space(side_pad);
                                 ui.spacing_mut().item_spacing.x = 10.0;
 
                                 if UxButton::primary("Pilih Folder")
                                     .icon(UxIcon::Folder)
-                                    .min_size(Vec2::new(148.0, 38.0))
+                                    .min_size(Vec2::new(136.0, 38.0))
                                     .corner_radius(11)
                                     .show(ui, t)
                                     .clicked()
@@ -2222,7 +2649,7 @@ impl ResitRapihApp {
 
                                 if UxButton::secondary("Tambah File")
                                     .icon(UxIcon::FilePlus)
-                                    .min_size(Vec2::new(142.0, 38.0))
+                                    .min_size(Vec2::new(132.0, 38.0))
                                     .corner_radius(11)
                                     .show(ui, t)
                                     .clicked()
@@ -2233,6 +2660,19 @@ impl ResitRapihApp {
                                         self.add_files(picked, false, ctx);
                                     }
                                 }
+
+                                if UxButton::secondary("Tempel Clipboard")
+                                    .icon(UxIcon::Clipboard)
+                                    .min_size(Vec2::new(150.0, 38.0))
+                                    .corner_radius(11)
+                                    .show(ui, t)
+                                    .on_hover_text(
+                                        "Tempel gambar screenshot atau file dari clipboard (Ctrl+V)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.paste_from_clipboard(ctx);
+                                }
                             });
 
                             ui.add_space(22.0);
@@ -2240,11 +2680,12 @@ impl ResitRapihApp {
                             ui.add_space(12.0);
 
                             ui.horizontal(|ui| {
-                                let kbd_w = 430.0;
+                                let kbd_w = 485.0;
                                 let side_pad = ((ui.available_width() - kbd_w) * 0.5).max(0.0);
                                 ui.add_space(side_pad);
-                                ui.spacing_mut().item_spacing.x = 14.0;
-                                ux_kbd_badge(ui, "Ctrl+O", "Pilih Folder", t);
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                ux_kbd_badge(ui, "Ctrl+O", "Folder", t);
+                                ux_kbd_badge(ui, "Ctrl+V", "Tempel", t);
                                 ux_kbd_badge(ui, "Ctrl+R", "Rename", t);
                                 ux_kbd_badge(ui, "Ctrl+Z", "Undo", t);
                             });
@@ -2508,6 +2949,24 @@ impl ResitRapihApp {
                                                 "Resit sudah dikirim via WAHA ke {guru}"
                                             )),
                                         )
+                                    } else if let Some(dup_reason) = &item.duplicate_of {
+                                        if !item.status.is_done() {
+                                            (
+                                                "Duplikat",
+                                                t.warn_fg,
+                                                t.warn_bg,
+                                                t.warn_dot,
+                                                Some(dup_reason.clone()),
+                                            )
+                                        } else {
+                                            (
+                                                item.status.label(),
+                                                t.info_fg,
+                                                t.info_bg,
+                                                t.info_dot,
+                                                Some(dup_reason.clone()),
+                                            )
+                                        }
                                     } else {
                                         let (fg, bg, dot) = match &item.status {
                                             ItemStatus::Ready => (t.mint_fg, t.mint_bg, t.mint_dot),
@@ -2661,6 +3120,24 @@ impl ResitRapihApp {
                 ux_kv_tile(&mut cols[0], "SUMBER", item.source.label(), t.ink, t);
                 ux_kv_tile(&mut cols[1], "STATUS", &status_lbl, status_col, t);
             });
+
+            if let Some(dup_reason) = &item.duplicate_of {
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(t.warn_bg)
+                    .stroke(Stroke::new(1.0_f32, t.warn_dot))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let (ic_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            paint_icon(ui.painter(), ic_r, UxIcon::AlertTriangle, t.warn_fg);
+                            ui.label(t.semibold("Terindikasi Duplikat:", 11.5, t.warn_fg));
+                            ui.label(regular(dup_reason, 11.5, t.warn_fg));
+                        });
+                    });
+            }
 
             if let Some(detail) = item.status.detail() {
                 ui.add_space(8.0);
@@ -2987,7 +3464,11 @@ impl ResitRapihApp {
             ui.label(t.semibold(format!("{selected_count} dipilih"), 13.0, t.ink));
             ui.label(regular(format!("dari {total} file"), 13.0, t.ink_2));
             ui.add_space(10.0);
-            ui.label(regular("Ctrl+R Rename · Ctrl+Z Undo", 11.5, t.ink_3));
+            ui.label(regular(
+                "Ctrl+V Tempel · Ctrl+R Rename · Ctrl+Z Undo",
+                11.5,
+                t.ink_3,
+            ));
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -3012,13 +3493,25 @@ impl ResitRapihApp {
                 if UxButton::secondary(&undo_label)
                     .icon(UxIcon::Undo)
                     .enabled(self.undo_last_count > 0)
-                    .min_size(Vec2::new(165.0, 34.0))
+                    .min_size(Vec2::new(158.0, 34.0))
                     .corner_radius(10)
                     .show(ui, t)
                     .on_hover_text("Batalkan batch rename terakhir (Ctrl+Z)")
                     .clicked()
                 {
                     self.perform_undo();
+                }
+
+                if UxButton::secondary("Ekspor Excel / CSV")
+                    .icon(UxIcon::Download)
+                    .enabled(total > 0)
+                    .min_size(Vec2::new(154.0, 34.0))
+                    .corner_radius(10)
+                    .show(ui, t)
+                    .on_hover_text("Ekspor rekap seluruh dokumen ke Excel (.xlsx) atau CSV UTF-8")
+                    .clicked()
+                {
+                    self.export_rekap_manual();
                 }
             });
         });
@@ -3046,7 +3539,7 @@ impl ResitRapihApp {
             return;
         }
 
-        let mut jobs: Vec<(usize, u64, PathBuf, String, String, String)> = Vec::new();
+        let mut jobs: Vec<WahaBatchJob> = Vec::new();
         for (entry_idx, entry) in self.waha_modal.entries.iter().enumerate() {
             if !entry.selected {
                 continue;
@@ -3086,14 +3579,26 @@ impl ResitRapihApp {
                 }
             };
 
-            jobs.push((
+            let file_sha256 = if entry.file_sha256.is_empty() && entry.file_path.is_file() {
+                compute_file_sha256(&entry.file_path)
+            } else {
+                entry.file_sha256.clone()
+            };
+
+            jobs.push(WahaBatchJob {
                 entry_idx,
-                entry.item_id,
-                entry.file_path.clone(),
+                item_id: entry.item_id,
+                history_id: None,
+                file_path: entry.file_path.clone(),
+                filename: entry.filename.clone(),
+                file_sha256,
+                student_name: entry.parsed.student_name.clone(),
+                amount: entry.parsed.amount.clone(),
+                date: entry.parsed.date.clone(),
                 recipient_label,
-                normalized_chat_id,
-                entry.caption.clone(),
-            ));
+                chat_id: normalized_chat_id,
+                caption: entry.caption.clone(),
+            });
         }
 
         if jobs.is_empty() {
@@ -3112,41 +3617,129 @@ impl ResitRapihApp {
         self.waha_modal.summary_msg = None;
         self.waha_modal.open_picker_id = None;
 
+        let opts = WahaSendOptions {
+            fast_test_mode: false,
+            force_resend: self.waha_modal.force_resend,
+            seed_override: None,
+        };
+        self.spawn_waha_batch_worker(jobs, opts, false, ctx);
+    }
+
+    fn start_waha_retry_pending(&mut self, ctx: &egui::Context) {
+        if self.waha_retry_in_progress || self.waha_modal.sending_in_progress {
+            return;
+        }
+        if self.config.waha.base_url.trim().is_empty() {
+            self.push_toast(
+                ToastKind::Error,
+                "URL server WAHA belum diatur. Isi URL WAHA pada tab WAHA & Anti-Ban.",
+                false,
+            );
+            return;
+        }
+
+        let mut jobs: Vec<WahaBatchJob> = Vec::new();
+        for (idx, rec) in self.waha_ledger.records.iter().enumerate() {
+            if !matches!(
+                rec.status,
+                WahaHistoryStatus::PendingRetry { .. } | WahaHistoryStatus::Failed { .. }
+            ) {
+                continue;
+            }
+            let matched_item_id = self
+                .items
+                .iter()
+                .find(|i| i.path == rec.file_path)
+                .map(|i| i.id)
+                .unwrap_or(0);
+            jobs.push(WahaBatchJob {
+                entry_idx: idx,
+                item_id: matched_item_id,
+                history_id: Some(rec.id.clone()),
+                file_path: rec.file_path.clone(),
+                filename: rec.filename.clone(),
+                file_sha256: rec.file_sha256.clone(),
+                student_name: rec.student_name.clone(),
+                amount: rec.amount.clone(),
+                date: rec.date.clone(),
+                recipient_label: rec.recipient_name.clone(),
+                chat_id: rec.chat_id.clone(),
+                caption: rec.caption.clone(),
+            });
+        }
+
+        if jobs.is_empty() {
+            self.push_toast(
+                ToastKind::Info,
+                "Tidak ada resit tertunda atau gagal untuk dikirim ulang.",
+                false,
+            );
+            return;
+        }
+
+        self.waha_retry_in_progress = true;
+        self.waha_retry_label = format!("Menyiapkan kirim ulang {} resit\u{2026}", jobs.len());
+        let opts = WahaSendOptions {
+            fast_test_mode: false,
+            force_resend: true,
+            seed_override: None,
+        };
+        self.spawn_waha_batch_worker(jobs, opts, true, ctx);
+    }
+
+    fn spawn_waha_batch_worker(
+        &self,
+        jobs: Vec<WahaBatchJob>,
+        opts: WahaSendOptions,
+        from_retry_tab: bool,
+        ctx: &egui::Context,
+    ) {
         let waha_cfg = self.config.waha.clone();
+        let mut ledger = self.waha_ledger.clone();
+        let ledger_path = self.waha_ledger_path.clone();
         let tx = self.waha_tx.clone();
         let repaint_ctx = ctx.clone();
 
         thread::spawn(move || {
-            for (job_pos, (entry_idx, item_id, file_path, recipient_label, chat_id, caption)) in
-                jobs.into_iter().enumerate()
-            {
-                let _ = tx.send(WahaMsg::SendProgress {
-                    entry_idx,
-                    done: job_pos,
-                    total,
-                    label: format!(
-                        "Mengirim {} / {} resit ke {}\u{2026}",
-                        job_pos + 1,
+            let report = execute_waha_batch_safe(&waha_cfg, &jobs, &mut ledger, opts, |ev| {
+                match ev {
+                    WahaBatchEvent::Progress {
+                        entry_idx,
+                        done,
                         total,
-                        recipient_label
-                    ),
-                });
-                repaint_ctx.request_repaint();
-
-                let result = send_receipt_via_waha(&waha_cfg, &chat_id, &file_path, &caption);
-                let _ = tx.send(WahaMsg::SendItemResult {
-                    entry_idx,
-                    item_id,
-                    recipient_label,
-                    result,
-                });
-                repaint_ctx.request_repaint();
-
-                if job_pos + 1 < total {
-                    thread::sleep(Duration::from_millis(1500));
+                        label,
+                    } => {
+                        let _ = tx.send(WahaMsg::SendProgress {
+                            from_retry_tab,
+                            entry_idx,
+                            done,
+                            total,
+                            label,
+                        });
+                    }
+                    WahaBatchEvent::ItemDone {
+                        entry_idx,
+                        item_id,
+                        recipient_label,
+                        outcome,
+                    } => {
+                        let _ = tx.send(WahaMsg::SendItemResult {
+                            from_retry_tab,
+                            entry_idx,
+                            item_id,
+                            recipient_label,
+                            outcome,
+                        });
+                    }
                 }
-            }
-            let _ = tx.send(WahaMsg::SendFinished);
+                repaint_ctx.request_repaint();
+            });
+            let _ = ledger.save_to(&ledger_path);
+            let _ = tx.send(WahaMsg::LedgerUpdated(Box::new(ledger)));
+            let _ = tx.send(WahaMsg::SendFinished {
+                from_retry_tab,
+                report,
+            });
             repaint_ctx.request_repaint();
         });
     }
@@ -3156,30 +3749,35 @@ impl ResitRapihApp {
         let mut should_save = false;
         let mut targets_changed = false;
         let mut trigger_waha_test = false;
+        let mut trigger_waha_retry = false;
+        let mut clear_sent_history = false;
+        let mut explorer_action: Option<bool> = None;
         let rm = self.config.reduced_motion;
+        let pending_waha_n = self.waha_ledger.pending_or_failed_count();
 
         let scroll_max_h = (ctx.screen_rect().height() - 190.0).clamp(240.0, 505.0);
         let modal_cfg = UxModalConfig {
             id: "settings_modal",
             title: "Pengaturan ResitRapih",
             subtitle:
-                "Konfigurasi folder arsip, OCR, AI Vision, server WAHA, dan daftar kontak Guru",
+                "Konfigurasi folder arsip, ekspor, OCR, AI Vision, proteksi Anti-Ban WAHA, dan daftar Guru",
             icon: UxIcon::Sliders,
-            width: 660.0,
+            width: 710.0,
             closable: true,
             suppress_backdrop_close: false,
         };
 
         let (backdrop_or_x_closed, ()) = ux_modal(ctx, &modal_cfg, t, rm, |ui| {
-            // #416 Sliding Pill 3-Tab Segmented Control
+            // #416 Sliding Pill 4-Tab Segmented Control
             let mut tab_idx = match self.settings_tab {
                 SettingsTab::FolderAndArchive => 0,
                 SettingsTab::OcrAndAi => 1,
                 SettingsTab::WahaAndTeachers => 2,
+                SettingsTab::WahaHistory => 3,
             };
             let tabs = [
                 SegTab {
-                    label: "Folder & Arsip",
+                    label: "Folder & Ekspor",
                     count: None,
                 },
                 SegTab {
@@ -3187,11 +3785,19 @@ impl ResitRapihApp {
                     count: None,
                 },
                 SegTab {
-                    label: "WAHA & Daftar Guru",
+                    label: "WAHA & Anti-Ban",
                     count: if self.config.teachers.is_empty() {
                         None
                     } else {
                         Some(self.config.teachers.len())
+                    },
+                },
+                SegTab {
+                    label: "Riwayat WAHA",
+                    count: if pending_waha_n == 0 {
+                        None
+                    } else {
+                        Some(pending_waha_n)
                     },
                 },
             ];
@@ -3199,7 +3805,8 @@ impl ResitRapihApp {
                 self.settings_tab = match tab_idx {
                     0 => SettingsTab::FolderAndArchive,
                     1 => SettingsTab::OcrAndAi,
-                    _ => SettingsTab::WahaAndTeachers,
+                    2 => SettingsTab::WahaAndTeachers,
+                    _ => SettingsTab::WahaHistory,
                 };
             }
 
@@ -3215,6 +3822,7 @@ impl ResitRapihApp {
                             t,
                             &mut should_save,
                             &mut targets_changed,
+                            &mut explorer_action,
                         );
                     }
                     SettingsTab::OcrAndAi => {
@@ -3226,6 +3834,14 @@ impl ResitRapihApp {
                             t,
                             &mut should_save,
                             &mut trigger_waha_test,
+                        );
+                    }
+                    SettingsTab::WahaHistory => {
+                        self.render_settings_tab_waha_history(
+                            ui,
+                            t,
+                            &mut trigger_waha_retry,
+                            &mut clear_sent_history,
                         );
                     }
                 });
@@ -3260,6 +3876,30 @@ impl ResitRapihApp {
         if trigger_waha_test {
             self.start_waha_connection_test(ctx);
         }
+        if trigger_waha_retry {
+            self.start_waha_retry_pending(ctx);
+        }
+        if clear_sent_history {
+            self.waha_ledger.clear_sent_records();
+            let _ = self.waha_ledger.save_to(&self.waha_ledger_path);
+            self.push_toast(
+                ToastKind::Info,
+                "Riwayat WAHA yang sudah terkirim telah dibersihkan.",
+                false,
+            );
+        }
+        if let Some(register) = explorer_action {
+            let res = if register {
+                platform::register_explorer_menu()
+            } else {
+                platform::unregister_explorer_menu()
+            };
+            self.explorer_menu_registered = platform::is_explorer_menu_registered();
+            match res {
+                Ok(msg) => self.push_toast(ToastKind::Success, msg, false),
+                Err(err) => self.push_toast(ToastKind::Info, err, false),
+            }
+        }
     }
 
     fn render_settings_tab_folder_archive(
@@ -3268,6 +3908,7 @@ impl ResitRapihApp {
         t: &UxTokens,
         should_save: &mut bool,
         targets_changed: &mut bool,
+        explorer_action: &mut Option<bool>,
     ) {
         let rm = self.config.reduced_motion;
 
@@ -3487,7 +4128,7 @@ impl ResitRapihApp {
         paint_hairline(ui, t.line);
         ui.add_space(7.0);
 
-        ui.label(t.semibold("Opsi Pemindaian", 12.8, t.ink));
+        ui.label(t.semibold("Opsi Pemindaian & Ekspor Rekap Otomatis", 12.8, t.ink));
         ui.add_space(4.0);
         if ux_switch(
             ui,
@@ -3504,6 +4145,62 @@ impl ResitRapihApp {
         {
             *should_save = true;
         }
+        ui.add_space(5.0);
+        if ux_switch(
+            ui,
+            &mut self.config.auto_export_recap,
+            "Perbarui otomatis Rekap_ResitRapih.xlsx & .csv di Folder Utama setelah rename / kirim WAHA",
+            true,
+            t,
+            rm,
+        )
+        .on_hover_text(
+            "Menyimpan rekap Excel (.xlsx) dengan angka numerik SUM() dan CSV UTF-8 otomatis tanpa langkah tambahan",
+        )
+        .changed()
+        {
+            *should_save = true;
+        }
+
+        ui.add_space(8.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(7.0);
+
+        ui.horizontal(|ui| {
+            ui.label(t.semibold("Integrasi Menu Klik Kanan Windows Explorer", 12.8, t.ink));
+            ui.add_space(6.0);
+            if self.explorer_menu_registered {
+                ux_status_pill(ui, "Terpasang", t.mint_fg, t.mint_bg, t.mint_dot, t);
+            } else {
+                ux_status_pill(ui, "Belum Terpasang", t.info_fg, t.info_bg, t.info_dot, t);
+            }
+        });
+        ui.add_space(3.0);
+        ui.label(regular(
+            "Tambahkan pintasan 'Rapikan Struk dgn ResitRapih' saat klik kanan folder atau file PDF/JPG/PNG di Windows Explorer (tanpa perlu hak Administrator).",
+            11.2,
+            t.ink_2,
+        ));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if UxButton::secondary("Pasang Menu Klik Kanan Explorer")
+                .icon(UxIcon::ExternalLink)
+                .min_size(Vec2::new(220.0, 29.0))
+                .show(ui, t)
+                .clicked()
+            {
+                *explorer_action = Some(true);
+            }
+            if UxButton::secondary("Hapus Menu Klik Kanan")
+                .icon(UxIcon::Trash)
+                .min_size(Vec2::new(172.0, 29.0))
+                .show(ui, t)
+                .clicked()
+            {
+                *explorer_action = Some(false);
+            }
+        });
     }
 
     fn render_settings_tab_ocr_ai(
@@ -3783,19 +4480,6 @@ impl ResitRapihApp {
         ui.add_space(5.0);
         if ux_switch(
             ui,
-            &mut self.config.waha.humanize_typing,
-            "Simulasi mengetik alami sebelum kirim",
-            true,
-            t,
-            rm,
-        )
-        .changed()
-        {
-            *should_save = true;
-        }
-        ui.add_space(5.0);
-        if ux_switch(
-            ui,
             &mut self.config.waha.send_all_as_document,
             "Kirim semua file sebagai dokumen (termasuk JPG/PNG)",
             true,
@@ -3866,6 +4550,230 @@ impl ResitRapihApp {
                 }
             }
         });
+
+        ui.add_space(10.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(8.0);
+
+        // 7-Layer WhatsApp Anti-Ban Engine Configuration Card
+        egui::Frame::new()
+            .fill(t.surface_2)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    paint_icon(ui.painter(), ic_r, UxIcon::Shield, t.accent);
+                    ui.label(t.semibold("Proteksi Anti-Ban WhatsApp (7 Lapis)", 13.0, t.ink));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ux_status_pill(
+                            ui,
+                            self.config.waha.anti_ban.preset.label(),
+                            t.mint_fg,
+                            t.mint_bg,
+                            t.mint_dot,
+                            t,
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(regular(
+                    "Menjaga nomor WhatsApp tetap aman dari pembatasan otomatis saat mengirim banyak resit ke Guru.",
+                    11.2,
+                    t.ink_2,
+                ));
+                ui.add_space(7.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(12.0, 5.0);
+                    for preset in [
+                        AntiBanPreset::StandardSafe,
+                        AntiBanPreset::StrictWarmup,
+                        AntiBanPreset::Custom,
+                    ] {
+                        if ux_radio(
+                            ui,
+                            self.config.waha.anti_ban.preset == preset,
+                            preset.label(),
+                            t,
+                            rm,
+                        )
+                        .clicked()
+                        {
+                            self.config.waha.anti_ban.apply_preset(preset);
+                            *should_save = true;
+                        }
+                    }
+                });
+
+                ui.add_space(7.0);
+                let ab = &mut self.config.waha.anti_ban;
+                ui.columns(2, |cols| {
+                    if ux_switch(
+                        &mut cols[0],
+                        &mut ab.verify_contact_exists,
+                        "1. Cek nomor terdaftar (check-exists)",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .changed()
+                    {
+                        *should_save = true;
+                    }
+                    cols[0].add_space(4.0);
+                    if ux_switch(
+                        &mut cols[0],
+                        &mut ab.send_seen_and_typing,
+                        "2. Baca & ketik alami (sendSeen+Typing)",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .changed()
+                    {
+                        self.config.waha.humanize_typing = ab.send_seen_and_typing;
+                        *should_save = true;
+                    }
+                    cols[0].add_space(4.0);
+                    if ux_switch(
+                        &mut cols[0],
+                        &mut ab.randomize_delays,
+                        "3. Jeda acak anti-burst antar resit",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .changed()
+                    {
+                        *should_save = true;
+                    }
+                    cols[0].add_space(4.0);
+                    if ux_switch(
+                        &mut cols[0],
+                        &mut ab.enforce_rate_limits,
+                        "4. Batas aman per menit / jam / hari",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .changed()
+                    {
+                        *should_save = true;
+                    }
+
+                    if ux_switch(
+                        &mut cols[1],
+                        &mut ab.vary_greeting_closing,
+                        "5. Variasi salam & penutup alami",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .changed()
+                    {
+                        *should_save = true;
+                    }
+                    cols[1].add_space(4.0);
+                    if ux_switch(
+                        &mut cols[1],
+                        &mut ab.prevent_duplicate_send,
+                        "6. Cegah kirim ganda (10 menit)",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .changed()
+                    {
+                        *should_save = true;
+                    }
+                    cols[1].add_space(4.0);
+                    if ux_switch(
+                        &mut cols[1],
+                        &mut ab.circuit_breaker_enabled,
+                        "7. Circuit breaker (3x gagal -> jeda)",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .changed()
+                    {
+                        *should_save = true;
+                    }
+                    cols[1].add_space(4.0);
+                    if ux_switch(
+                        &mut cols[1],
+                        &mut ab.sanitize_urls_anti_spam,
+                        "Saring tautan http:// anti-spam",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .changed()
+                    {
+                        *should_save = true;
+                    }
+                });
+
+                ui.add_space(7.0);
+                if ab.preset == AntiBanPreset::Custom {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                        ui.label(regular("Maks/mnt:", 11.2, t.ink_2));
+                        if ui
+                            .add(egui::DragValue::new(&mut ab.max_per_minute).range(1..=30))
+                            .changed()
+                        {
+                            *should_save = true;
+                        }
+                        ui.label(regular("Maks/jam:", 11.2, t.ink_2));
+                        if ui
+                            .add(egui::DragValue::new(&mut ab.max_per_hour).range(1..=200))
+                            .changed()
+                        {
+                            *should_save = true;
+                        }
+                        ui.label(regular("Maks/hari:", 11.2, t.ink_2));
+                        if ui
+                            .add(egui::DragValue::new(&mut ab.max_per_day).range(5..=600))
+                            .changed()
+                        {
+                            *should_save = true;
+                        }
+                        ui.label(regular("Jeda beda chat (dtk):", 11.2, t.ink_2));
+                        if ui
+                            .add(egui::DragValue::new(&mut ab.diff_chat_min_secs).range(3..=60))
+                            .changed()
+                        {
+                            *should_save = true;
+                        }
+                        ui.label(regular("s/d", 11.2, t.ink_3));
+                        if ui
+                            .add(egui::DragValue::new(&mut ab.diff_chat_max_secs).range(5..=90))
+                            .changed()
+                        {
+                            *should_save = true;
+                        }
+                    });
+                } else {
+                    ui.label(mono(
+                        format!(
+                            "Batas aktif: {}/mnt · {}/jam · {}/hari · Jeda chat sama {}-{} dtk · Beda chat {}-{} dtk",
+                            ab.max_per_minute,
+                            ab.max_per_hour,
+                            ab.max_per_day,
+                            ab.same_chat_min_secs,
+                            ab.same_chat_max_secs,
+                            ab.diff_chat_min_secs,
+                            ab.diff_chat_max_secs
+                        ),
+                        10.8,
+                        t.ink_2,
+                    ));
+                }
+            });
 
         ui.add_space(12.0);
         paint_hairline(ui, t.line);
@@ -4034,6 +4942,109 @@ impl ResitRapihApp {
             }
         }
 
+        ui.add_space(12.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(10.0);
+
+        ui.label(t.semibold("Pemetaan Wali / Pemilik Rekening ke Siswa", 13.0, t.ink));
+        ui.label(regular(
+            "Otomatis kenali transfer bank atas nama orang tua / wali sebagai Yuran Siswa, isi Nama Siswa, dan cocokkan Guru kelasnya.",
+            11.5,
+            t.ink_2,
+        ));
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(7.0, 6.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_guardian_sender)
+                    .desired_width(175.0)
+                    .hint_text("Nama Pengirim / Rekening"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_guardian_student)
+                    .desired_width(155.0)
+                    .hint_text("Nama Siswa"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_guardian_note)
+                    .desired_width(145.0)
+                    .hint_text("Kelas / Catatan"),
+            );
+            if UxButton::secondary("Tambah")
+                .min_size(Vec2::new(82.0, 29.0))
+                .show(ui, t)
+                .clicked()
+            {
+                let sender = self.new_guardian_sender.trim().to_string();
+                let student = self.new_guardian_student.trim().to_string();
+                let note = self.new_guardian_note.trim().to_string();
+                if sender.chars().count() >= 3 && !student.is_empty() {
+                    self.config.guardian_mappings.push(GuardianMapping {
+                        sender_keyword: sender,
+                        student_name: student,
+                        class_or_note: note,
+                    });
+                    self.new_guardian_sender.clear();
+                    self.new_guardian_student.clear();
+                    self.new_guardian_note.clear();
+                    *should_save = true;
+                }
+            }
+        });
+
+        if !self.config.guardian_mappings.is_empty() {
+            ui.add_space(6.0);
+            let mut remove_guardian_idx = None;
+            egui::Frame::new()
+                .fill(t.surface_2)
+                .stroke(Stroke::new(1.0_f32, t.line))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    for (idx, m) in self.config.guardian_mappings.iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(3.0);
+                            paint_hairline(ui, t.line);
+                            ui.add_space(3.0);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(t.semibold(&m.sender_keyword, 12.0, t.ink));
+                            ui.label(regular("->", 11.5, t.ink_3));
+                            ui.label(t.semibold(&m.student_name, 12.0, t.accent));
+                            if !m.class_or_note.trim().is_empty() {
+                                egui::Frame::new()
+                                    .fill(t.surface_3)
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(6, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(regular(m.class_or_note.trim(), 10.5, t.ink_2));
+                                    });
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ux_icon_button(
+                                    ui,
+                                    UxIcon::Trash,
+                                    24.0,
+                                    true,
+                                    "Hapus pemetaan wali",
+                                    t,
+                                )
+                                .clicked()
+                                {
+                                    remove_guardian_idx = Some(idx);
+                                }
+                            });
+                        });
+                    }
+                });
+            if let Some(i) = remove_guardian_idx {
+                self.config.guardian_mappings.remove(i);
+                *should_save = true;
+            }
+        }
+
         ui.add_space(10.0);
         egui::CollapsingHeader::new(t.semibold("Template Pesan WAHA", 12.5, t.ink))
             .default_open(false)
@@ -4070,6 +5081,201 @@ impl ResitRapihApp {
             });
     }
 
+    fn render_settings_tab_waha_history(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &UxTokens,
+        trigger_waha_retry: &mut bool,
+        clear_sent_history: &mut bool,
+    ) {
+        let now = now_epoch_secs();
+        let (per_min, per_hour, per_day) = self.waha_ledger.sent_counts(now);
+        let ab = &self.config.waha.anti_ban;
+        let pending_n = self.waha_ledger.pending_or_failed_count();
+        let sent_n = self
+            .waha_ledger
+            .records
+            .iter()
+            .filter(|r| matches!(r.status, WahaHistoryStatus::Sent { .. }))
+            .count();
+
+        let (health_label, health_col) = if ab.enforce_rate_limits
+            && ((ab.max_per_minute > 0 && per_min >= ab.max_per_minute)
+                || (ab.max_per_hour > 0 && per_hour >= ab.max_per_hour)
+                || (ab.max_per_day > 0 && per_day >= ab.max_per_day))
+        {
+            ("Batas Tercapai", t.danger_fg)
+        } else if ab.enforce_rate_limits
+            && ((ab.max_per_hour > 0 && per_hour * 5 >= ab.max_per_hour * 4)
+                || (ab.max_per_day > 0 && per_day * 5 >= ab.max_per_day * 4))
+        {
+            ("Mendekati Batas", t.warn_fg)
+        } else {
+            ("Aman", t.mint_fg)
+        };
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            paint_icon(ui.painter(), ic_r, UxIcon::Shield, t.accent);
+            ui.label(t.semibold("Status Proteksi Anti-Ban & Riwayat WAHA", 13.0, t.ink));
+        });
+        ui.add_space(8.0);
+
+        ui.columns(3, |cols| {
+            ux_kv_tile(
+                &mut cols[0],
+                "TERKIRIM 1 JAM TERAKHIR",
+                &format!("{per_hour} / {}", ab.max_per_hour),
+                t.ink,
+                t,
+            );
+            ux_kv_tile(
+                &mut cols[1],
+                "TERKIRIM HARI INI",
+                &format!("{per_day} / {}", ab.max_per_day),
+                t.ink,
+                t,
+            );
+            ux_kv_tile(&mut cols[2], "STATUS PROTEKSI", health_label, health_col, t);
+        });
+
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            let retry_lbl = if self.waha_retry_in_progress {
+                "Mengirim Ulang\u{2026}".to_string()
+            } else {
+                format!("Kirim Ulang Tertunda / Gagal ({pending_n})")
+            };
+            if UxButton::primary(&retry_lbl)
+                .icon(UxIcon::Refresh)
+                .busy(self.waha_retry_in_progress)
+                .enabled(
+                    pending_n > 0
+                        && !self.waha_retry_in_progress
+                        && !self.waha_modal.sending_in_progress
+                        && !self.config.waha.base_url.trim().is_empty(),
+                )
+                .min_size(Vec2::new(240.0, 32.0))
+                .corner_radius(9)
+                .show(ui, t)
+                .clicked()
+            {
+                *trigger_waha_retry = true;
+            }
+
+            if UxButton::secondary("Bersihkan Riwayat Terkirim")
+                .icon(UxIcon::Trash)
+                .enabled(sent_n > 0 && !self.waha_retry_in_progress)
+                .min_size(Vec2::new(192.0, 32.0))
+                .corner_radius(9)
+                .show(ui, t)
+                .clicked()
+            {
+                *clear_sent_history = true;
+            }
+        });
+
+        if self.waha_retry_in_progress && !self.waha_retry_label.is_empty() {
+            ui.add_space(6.0);
+            ui.label(regular(&self.waha_retry_label, 11.8, t.accent));
+        }
+
+        ui.add_space(10.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(8.0);
+
+        if self.waha_ledger.records.is_empty() {
+            egui::Frame::new()
+                .fill(t.surface_2)
+                .stroke(Stroke::new(1.0_f32, t.line))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::symmetric(14, 14))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(regular(
+                        "Belum ada riwayat pengiriman WAHA. Setiap resit yang dikirim atau ditunda Anti-Ban akan tercatat di sini.",
+                        12.0,
+                        t.ink_2,
+                    ));
+                });
+        } else {
+            for rec in self.waha_ledger.records.iter().rev() {
+                egui::Frame::new()
+                    .fill(t.surface_2)
+                    .stroke(Stroke::new(1.0_f32, t.line))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(Margin::symmetric(11, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            ux_file_type_badge(ui, &rec.filename, t);
+                            ui.label(mono(&rec.filename, 11.6, t.ink));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                match &rec.status {
+                                    WahaHistoryStatus::Sent { msg_id } => {
+                                        let pill = ux_status_pill(
+                                            ui, "Terkirim", t.mint_fg, t.mint_bg, t.mint_dot, t,
+                                        );
+                                        if !msg_id.is_empty() {
+                                            pill.on_hover_text(format!("ID Pesan: {msg_id}"));
+                                        }
+                                    }
+                                    WahaHistoryStatus::PendingRetry { reason } => {
+                                        ux_status_pill(
+                                            ui, "Tertunda", t.warn_fg, t.warn_bg, t.warn_dot, t,
+                                        )
+                                        .on_hover_text(reason);
+                                    }
+                                    WahaHistoryStatus::Failed { error } => {
+                                        ux_status_pill(
+                                            ui,
+                                            "Gagal",
+                                            t.danger_fg,
+                                            t.danger_bg,
+                                            t.danger_dot,
+                                            t,
+                                        )
+                                        .on_hover_text(error);
+                                    }
+                                }
+                                ui.label(mono(&rec.timestamp, 10.5, t.ink_3));
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(regular("Penerima:", 11.2, t.ink_3));
+                            ui.label(t.semibold(&rec.recipient_name, 11.2, t.ink));
+                            if !rec.student_name.trim().is_empty() {
+                                ui.label(regular("·", 11.2, t.ink_3));
+                                ui.label(regular("Siswa:", 11.2, t.ink_3));
+                                ui.label(regular(&rec.student_name, 11.2, t.ink));
+                            }
+                            if !rec.amount.trim().is_empty() {
+                                ui.label(regular("·", 11.2, t.ink_3));
+                                ui.label(mono(&rec.amount, 11.2, t.accent));
+                            }
+                        });
+                        match &rec.status {
+                            WahaHistoryStatus::PendingRetry { reason } => {
+                                ui.add_space(3.0);
+                                ui.label(regular(reason, 11.0, t.warn_fg));
+                            }
+                            WahaHistoryStatus::Failed { error } => {
+                                ui.add_space(3.0);
+                                ui.label(regular(error, 11.0, t.danger_fg));
+                            }
+                            WahaHistoryStatus::Sent { .. } => {}
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+        }
+    }
+
     fn render_waha_send_modal(&mut self, ctx: &egui::Context, t: &UxTokens) {
         let mut close_clicked = false;
         let mut open_waha_settings = false;
@@ -4095,6 +5301,27 @@ impl ResitRapihApp {
         };
 
         let (backdrop_or_x_closed, ()) = ux_modal(ctx, &modal_cfg, t, rm, |ui| {
+            // Compact Emerald Anti-Ban Shield Banner
+            egui::Frame::new()
+                .fill(t.mint_bg)
+                .stroke(Stroke::new(1.0_f32, t.mint_dot))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                        paint_icon(ui.painter(), ic_r, UxIcon::Shield, t.mint_fg);
+                        ui.label(t.semibold(
+                            "Proteksi Anti-Ban Aktif (Jeda acak, cek nomor, ketik alami, batas aman)",
+                            11.5,
+                            t.mint_fg,
+                        ));
+                    });
+                });
+            ui.add_space(8.0);
+
             if !waha_configured {
                 egui::Frame::new()
                     .fill(t.warn_bg)
@@ -4177,6 +5404,14 @@ impl ResitRapihApp {
                                             WahaItemSendState::Sent(info) => {
                                                 ux_status_pill(ui, "Terkirim", t.mint_fg, t.mint_bg, t.mint_dot, t)
                                                 .on_hover_text(info);
+                                            }
+                                            WahaItemSendState::Deferred(reason) => {
+                                                ux_status_pill(ui, "Tertunda", t.warn_fg, t.warn_bg, t.warn_dot, t)
+                                                .on_hover_text(reason);
+                                            }
+                                            WahaItemSendState::SkippedDuplicate(reason) => {
+                                                ux_status_pill(ui, "Sudah Dikirim", t.info_fg, t.info_bg, t.info_dot, t)
+                                                .on_hover_text(reason);
                                             }
                                             WahaItemSendState::Failed(err) => {
                                                 ux_status_pill(ui, "Gagal", t.danger_fg, t.danger_bg, t.danger_dot, t)
@@ -4410,45 +5645,54 @@ impl ResitRapihApp {
                 .iter()
                 .filter(|e| e.selected)
                 .count();
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let send_label = if sending {
-                    "Mengirim\u{2026}".to_string()
-                } else {
-                    format!("Kirim via WAHA ({selected_count} Resit)")
-                };
-                if UxButton::primary(&send_label)
-                    .icon(UxIcon::Send)
-                    .busy(sending)
-                    .enabled(waha_configured && !sending && selected_count > 0)
-                    .min_size(Vec2::new(194.0, 34.0))
-                    .corner_radius(10)
-                    .show(ui, t)
-                    .clicked()
-                {
-                    trigger_send = true;
-                }
+            ui.horizontal(|ui| {
+                ux_checkbox(ui, &mut self.waha_modal.force_resend, !sending, t, rm);
+                ui.label(regular(
+                    "Izinkan kirim ulang jika baru saja dikirim",
+                    11.5,
+                    t.ink_2,
+                ));
 
-                let close_label = if selected_count == 0
-                    && self
-                        .waha_modal
-                        .entries
-                        .iter()
-                        .any(|e| matches!(e.send_state, WahaItemSendState::Sent(_)))
-                {
-                    "Selesai"
-                } else {
-                    "Nanti Saja"
-                };
-                if UxButton::secondary(close_label)
-                    .enabled(!sending)
-                    .min_size(Vec2::new(108.0, 34.0))
-                    .corner_radius(10)
-                    .show(ui, t)
-                    .clicked()
-                {
-                    close_clicked = true;
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let send_label = if sending {
+                        "Mengirim\u{2026}".to_string()
+                    } else {
+                        format!("Kirim via WAHA ({selected_count} Resit)")
+                    };
+                    if UxButton::primary(&send_label)
+                        .icon(UxIcon::Send)
+                        .busy(sending)
+                        .enabled(waha_configured && !sending && selected_count > 0)
+                        .min_size(Vec2::new(194.0, 34.0))
+                        .corner_radius(10)
+                        .show(ui, t)
+                        .clicked()
+                    {
+                        trigger_send = true;
+                    }
+
+                    let close_label = if selected_count == 0
+                        && self
+                            .waha_modal
+                            .entries
+                            .iter()
+                            .any(|e| matches!(e.send_state, WahaItemSendState::Sent(_)))
+                    {
+                        "Selesai"
+                    } else {
+                        "Nanti Saja"
+                    };
+                    if UxButton::secondary(close_label)
+                        .enabled(!sending)
+                        .min_size(Vec2::new(108.0, 34.0))
+                        .corner_radius(10)
+                        .show(ui, t)
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
             });
         });
 
@@ -4489,6 +5733,7 @@ impl eframe::App for ResitRapihApp {
         if self.watch_enabled
             || self.scan_progress.is_some()
             || self.waha_modal.sending_in_progress
+            || self.waha_retry_in_progress
             || matches!(self.waha_test_state, WahaTestState::Testing)
         {
             ctx.request_repaint_after(Duration::from_millis(250));

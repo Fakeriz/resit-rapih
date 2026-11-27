@@ -3,10 +3,13 @@ pub mod ocr_offline;
 pub mod pdf;
 
 use crate::config::{AppConfig, OcrMode};
-use crate::parser::{classify_category, parse_receipt_text, ParsedReceipt};
+use crate::parser::{
+    apply_guardian_mappings, classify_category, parse_receipt_text, ParsedReceipt,
+};
 use chrono::{DateTime, Local, NaiveDate};
 use image::imageops::FilterType;
 use image::DynamicImage;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 
@@ -45,6 +48,26 @@ pub struct ExtractionOutcome {
     pub source: ExtractionSource,
     pub thumbnail: Option<ThumbnailData>,
     pub warning: Option<String>,
+    pub file_sha256: String,
+}
+
+pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+pub fn compute_file_sha256(path: &Path) -> String {
+    match fs::read(path) {
+        Ok(bytes) => compute_bytes_sha256(&bytes),
+        Err(_) => String::new(),
+    }
 }
 
 pub fn make_thumbnail(img: &DynamicImage, max_dim: u32) -> ThumbnailData {
@@ -75,12 +98,20 @@ pub fn extract_document(path: &Path, config: &AppConfig) -> Result<ExtractionOut
         .unwrap_or("")
         .to_ascii_lowercase();
     let mtime = file_mtime_date(path);
+    let file_sha256 = compute_file_sha256(path);
 
-    match ext.as_str() {
-        "pdf" => extract_pdf_document(path, config, mtime),
-        "jpg" | "jpeg" | "png" => extract_image_document(path, config, mtime),
-        _ => Err(format!("Format file tidak didukung: .{ext}")),
-    }
+    let mut outcome = match ext.as_str() {
+        "pdf" => extract_pdf_document(path, config, mtime)?,
+        "jpg" | "jpeg" | "png" => extract_image_document(path, config, mtime)?,
+        _ => return Err(format!("Format file tidak didukung: .{ext}")),
+    };
+    outcome.file_sha256 = file_sha256;
+    apply_guardian_mappings(
+        &mut outcome.parsed,
+        &outcome.raw_text,
+        &config.guardian_mappings,
+    );
+    Ok(outcome)
 }
 
 fn extract_pdf_document(
@@ -116,6 +147,7 @@ fn extract_pdf_document(
                     source: ExtractionSource::AiVision,
                     thumbnail,
                     warning: None,
+                    file_sha256: String::new(),
                 });
             }
             Err(ai_err) => {
@@ -170,6 +202,7 @@ fn build_offline_pdf_outcome(
             source: ExtractionSource::PdfDigital,
             thumbnail,
             warning: None,
+            file_sha256: String::new(),
         };
     }
 
@@ -208,6 +241,7 @@ fn build_offline_pdf_outcome(
         source,
         thumbnail,
         warning,
+        file_sha256: String::new(),
     }
 }
 
@@ -230,6 +264,7 @@ fn extract_image_document(
                     source: ExtractionSource::AiVision,
                     thumbnail,
                     warning: None,
+                    file_sha256: String::new(),
                 });
             }
             Err(ai_err) => {
@@ -276,6 +311,7 @@ fn run_offline_image_outcome(
                 source: ExtractionSource::OfflineOcr,
                 thumbnail,
                 warning: None,
+                file_sha256: String::new(),
             }
         }
         Err(err) => {
@@ -286,6 +322,7 @@ fn run_offline_image_outcome(
                 source: ExtractionSource::FallbackOnly,
                 thumbnail,
                 warning: Some(err),
+                file_sha256: String::new(),
             }
         }
     }

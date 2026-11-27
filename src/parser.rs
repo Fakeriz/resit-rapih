@@ -1,4 +1,4 @@
-use crate::config::TeacherContact;
+use crate::config::{GuardianMapping, TeacherContact};
 use chrono::NaiveDate;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -924,6 +924,122 @@ pub fn format_amount_token(value: f64, currency: &str) -> String {
     }
 }
 
+pub fn parse_currency_and_value(amount_token: &str) -> Option<(String, f64)> {
+    let trimmed = amount_token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let cleaned = trimmed.trim_end_matches(",-").trim_end_matches(".-").trim();
+
+    let known_prefixes: &[(&str, &str)] = &[
+        ("IDR", "Rp"),
+        ("RP.", "Rp"),
+        ("RP", "Rp"),
+        ("MYR", "RM"),
+        ("RM", "RM"),
+        ("TRY", "TL"),
+        ("TL", "TL"),
+        ("₺", "TL"),
+        ("SGD", "SGD"),
+        ("S$", "SGD"),
+        ("USD", "USD"),
+        ("$", "USD"),
+        ("EUR", "EUR"),
+        ("€", "EUR"),
+        ("GBP", "GBP"),
+        ("£", "GBP"),
+    ];
+
+    let upper = cleaned.to_ascii_uppercase();
+    let mut currency = String::new();
+    let mut num_part = cleaned;
+
+    for &(prefix, norm) in known_prefixes {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            currency = norm.to_string();
+            num_part = rest.trim();
+            break;
+        }
+        if upper.starts_with(prefix) && cleaned.is_char_boundary(prefix.len()) {
+            currency = norm.to_string();
+            num_part = cleaned[prefix.len()..].trim();
+            break;
+        }
+    }
+
+    if currency.is_empty() {
+        let upper_num = num_part.to_ascii_uppercase();
+        for &(suffix, norm) in known_prefixes {
+            if let Some(rest) = num_part.strip_suffix(suffix) {
+                currency = norm.to_string();
+                num_part = rest.trim();
+                break;
+            }
+            if upper_num.ends_with(suffix) && num_part.len() > suffix.len() {
+                let cut = num_part.len() - suffix.len();
+                if num_part.is_char_boundary(cut) {
+                    currency = norm.to_string();
+                    num_part = num_part[..cut].trim();
+                    break;
+                }
+            }
+        }
+    }
+
+    let num_clean: String = num_part
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+        .collect();
+    let val = parse_localized_number(&num_clean, &currency)?;
+    Some((currency, val))
+}
+
+pub fn parse_amount_value(amount_token: &str) -> Option<f64> {
+    parse_currency_and_value(amount_token).map(|(_, v)| v)
+}
+
+fn format_thousands(whole: i64, sep: char) -> String {
+    let neg = whole < 0;
+    let digits = whole.abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if neg {
+        out.push('-');
+    }
+    let len = digits.len();
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(sep);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn format_currency_total(currency: &str, total: f64) -> String {
+    let rounded_cents = (total * 100.0).round() as i64;
+    let whole = rounded_cents / 100;
+    let cents = (rounded_cents % 100).abs();
+
+    let (thousands_sep, decimal_sep) = match currency {
+        "Rp" | "TL" | "EUR" => ('.', ','),
+        _ => (',', '.'),
+    };
+
+    let whole_str = format_thousands(whole, thousands_sep);
+    let num_str = if cents == 0 {
+        whole_str
+    } else {
+        format!("{whole_str}{decimal_sep}{cents:02}")
+    };
+
+    if currency.trim().is_empty() || currency == "-" {
+        num_str
+    } else {
+        format!("{} {num_str}", currency.trim())
+    }
+}
+
 struct AmountCandidate {
     score: i32,
     line_idx: usize,
@@ -1415,6 +1531,71 @@ pub fn extract_student_name(lines: &[String], is_student_fee: bool) -> String {
     }
 
     String::new()
+}
+
+pub fn apply_guardian_mappings(
+    parsed: &mut ParsedReceipt,
+    raw_text: &str,
+    mappings: &[GuardianMapping],
+) -> Option<GuardianMapping> {
+    if mappings.is_empty() {
+        return None;
+    }
+    let raw_folded = fold_turkish_and_accents(raw_text).to_ascii_lowercase();
+    let vendor_folded = fold_turkish_and_accents(&parsed.vendor).to_ascii_lowercase();
+
+    for mapping in mappings {
+        let kw = fold_turkish_and_accents(&mapping.sender_keyword)
+            .trim()
+            .to_ascii_lowercase();
+        if kw.chars().count() < 3 {
+            continue;
+        }
+        if raw_folded.contains(&kw) || vendor_folded.contains(&kw) {
+            parsed.is_student_fee = true;
+            parsed.category = "Yuran Siswa".to_string();
+            if parsed.student_name.trim().is_empty() && !mapping.student_name.trim().is_empty() {
+                parsed.student_name = mapping.student_name.trim().to_string();
+            }
+            return Some(mapping.clone());
+        }
+    }
+    None
+}
+
+pub fn match_teacher_index_with_guardians(
+    teachers: &[TeacherContact],
+    parsed: &ParsedReceipt,
+    raw_text: &str,
+    guardians: &[GuardianMapping],
+) -> Option<usize> {
+    if teachers.is_empty() {
+        return None;
+    }
+
+    let mut augmented_text = raw_text.to_string();
+    let raw_folded = fold_turkish_and_accents(raw_text).to_ascii_lowercase();
+    let vendor_folded = fold_turkish_and_accents(&parsed.vendor).to_ascii_lowercase();
+    let student_folded = fold_turkish_and_accents(&parsed.student_name).to_ascii_lowercase();
+
+    for mapping in guardians {
+        let kw = fold_turkish_and_accents(&mapping.sender_keyword)
+            .trim()
+            .to_ascii_lowercase();
+        let stu = fold_turkish_and_accents(&mapping.student_name)
+            .trim()
+            .to_ascii_lowercase();
+        let matched_sender =
+            kw.chars().count() >= 3 && (raw_folded.contains(&kw) || vendor_folded.contains(&kw));
+        let matched_student =
+            !stu.is_empty() && !student_folded.is_empty() && student_folded.contains(&stu);
+        if (matched_sender || matched_student) && !mapping.class_or_note.trim().is_empty() {
+            augmented_text.push('\n');
+            augmented_text.push_str(mapping.class_or_note.trim());
+        }
+    }
+
+    match_teacher_index(teachers, parsed, &augmented_text)
 }
 
 pub fn match_teacher_index(

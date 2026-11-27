@@ -1,4 +1,6 @@
 pub mod config;
+pub mod duplicates;
+pub mod exporter;
 pub mod extractor;
 pub mod lucian_ui;
 pub mod parser;

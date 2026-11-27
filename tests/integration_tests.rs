@@ -1358,4 +1358,553 @@ fn reduced_motion_config_persists_and_headless_ui_renders_with_reduced_motion() 
     for _ in 0..2 {
         let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
     }
+    app.waha_modal.open = false;
+    app.settings_open = true;
+    app.settings_tab = SettingsTab::WahaHistory;
+    for _ in 0..2 {
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+    }
+}
+
+fn read_zip_entries_deflate(zip_bytes: &[u8]) -> std::collections::HashMap<String, String> {
+    use flate2::read::DeflateDecoder;
+    use std::io::Read as _;
+
+    let mut out = std::collections::HashMap::new();
+    let mut pos = 0usize;
+    while pos + 30 <= zip_bytes.len() {
+        let sig = u32::from_le_bytes([
+            zip_bytes[pos],
+            zip_bytes[pos + 1],
+            zip_bytes[pos + 2],
+            zip_bytes[pos + 3],
+        ]);
+        if sig != 0x0403_4b50 {
+            break;
+        }
+        let method = u16::from_le_bytes([zip_bytes[pos + 8], zip_bytes[pos + 9]]);
+        let comp_size = u32::from_le_bytes([
+            zip_bytes[pos + 18],
+            zip_bytes[pos + 19],
+            zip_bytes[pos + 20],
+            zip_bytes[pos + 21],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([zip_bytes[pos + 26], zip_bytes[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
+        let name_start = pos + 30;
+        let name =
+            String::from_utf8(zip_bytes[name_start..name_start + name_len].to_vec()).unwrap();
+        let data_start = name_start + name_len + extra_len;
+        let comp_slice = &zip_bytes[data_start..data_start + comp_size];
+        let content = if method == 8 {
+            let mut dec = DeflateDecoder::new(comp_slice);
+            let mut s = String::new();
+            dec.read_to_string(&mut s).unwrap();
+            s
+        } else {
+            String::from_utf8(comp_slice.to_vec()).unwrap()
+        };
+        out.insert(name, content);
+        pos = data_start + comp_size;
+    }
+    out
+}
+
+#[test]
+fn exporter_writes_valid_xlsx_and_bom_csv_and_auto_recap_merges() {
+    use resit_rapih::exporter::{
+        export_rekap_csv, export_rekap_xlsx, load_rekap_csv, update_auto_recap, RekapRow,
+        AUTO_RECAP_CSV_NAME, AUTO_RECAP_XLSX_NAME,
+    };
+
+    let dir = tempdir().unwrap();
+    let xlsx_path = dir.path().join("Rekap_Test.xlsx");
+    let csv_path = dir.path().join("Rekap_Test.csv");
+
+    let r1 = RekapRow::from_receipt(
+        &ParsedReceipt {
+            date: "2026-11-27".into(),
+            vendor: "Toko A & B <Utama>".into(),
+            amount: "Rp125000".into(),
+            currency: "Rp".into(),
+            invoice: "INV-01".into(),
+            category: "Belanja".into(),
+            ..Default::default()
+        },
+        "Selesai",
+        None,
+        "2026-11-27_TokoAB_Rp125000.pdf",
+        Path::new(r"D:\Arsip\Belanja\2026-11\2026-11-27_TokoAB_Rp125000.pdf"),
+    );
+    let r2 = RekapRow::from_receipt(
+        &ParsedReceipt {
+            date: "2026-11-27".into(),
+            vendor: "MadrasahAlHikmah".into(),
+            amount: "RM45.90".into(),
+            currency: "RM".into(),
+            invoice: "MAH-88".into(),
+            category: "Yuran Siswa".into(),
+            is_student_fee: true,
+            student_name: "Ahmad \"Fauzi\" & Co".into(),
+            ..Default::default()
+        },
+        "Terkirim WA",
+        Some("Ustaz Mahmud"),
+        "2026-11-27_MadrasahAlHikmah_RM45.90.pdf",
+        Path::new(r"D:\Arsip\Yuran Siswa\2026-11\2026-11-27_MadrasahAlHikmah_RM45.90.pdf"),
+    );
+
+    export_rekap_xlsx(&xlsx_path, &[r1.clone(), r2.clone()]).unwrap();
+    export_rekap_csv(&csv_path, &[r1.clone(), r2.clone()]).unwrap();
+
+    // Verify UTF-8 BOM CSV
+    let csv_bytes = fs::read(&csv_path).unwrap();
+    assert!(csv_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+    let csv_str = String::from_utf8(csv_bytes).unwrap();
+    assert!(csv_str.contains("No,Tanggal,Kategori,Vendor / Instansi"));
+    assert!(csv_str.contains("125000"));
+    assert!(csv_str.contains("45.90"));
+    let reloaded = load_rekap_csv(&csv_path);
+    assert_eq!(reloaded.len(), 2);
+    assert_eq!(reloaded[0].amount_value, Some(125000.0));
+    assert_eq!(reloaded[1].amount_value, Some(45.90));
+    assert_eq!(reloaded[1].wa_recipient, "Ustaz Mahmud");
+
+    // Verify valid ZIP/OpenXML .xlsx structure, numeric cells, XML escaping, SUMIF, HYPERLINK
+    let zip_bytes = fs::read(&xlsx_path).unwrap();
+    assert_eq!(&zip_bytes[0..4], b"PK\x03\x04");
+    let entries = read_zip_entries_deflate(&zip_bytes);
+    assert!(entries.contains_key("[Content_Types].xml"));
+    assert!(entries.contains_key("_rels/.rels"));
+    assert!(entries.contains_key("xl/workbook.xml"));
+    assert!(entries.contains_key("xl/_rels/workbook.xml.rels"));
+    assert!(entries.contains_key("xl/styles.xml"));
+    let sheet = entries.get("xl/worksheets/sheet1.xml").unwrap();
+    assert!(sheet.contains("<c r=\"H2\" s=\"2\"><v>125000</v></c>"));
+    assert!(sheet.contains("<c r=\"H3\" s=\"2\"><v>45.90</v></c>"));
+    assert!(sheet.contains("Toko A &amp; B &lt;Utama&gt;"));
+    assert!(sheet.contains("Ahmad &quot;Fauzi&quot; &amp; Co"));
+    assert!(sheet.contains("HYPERLINK("));
+    assert!(sheet.contains("SUMIF("));
+    assert!(entries.get("xl/styles.xml").unwrap().contains("FF156F3D"));
+
+    // Verify auto-recap creates and merges cleanly
+    let auto_dir = dir.path().join("auto_root");
+    let (auto_xlsx, auto_csv) = update_auto_recap(&auto_dir, std::slice::from_ref(&r1)).unwrap();
+    assert_eq!(auto_xlsx.file_name().unwrap(), AUTO_RECAP_XLSX_NAME);
+    assert_eq!(auto_csv.file_name().unwrap(), AUTO_RECAP_CSV_NAME);
+    assert_eq!(load_rekap_csv(&auto_csv).len(), 1);
+
+    let mut r1_updated = r1.clone();
+    r1_updated.status = "Terkirim WA".into();
+    r1_updated.wa_recipient = "Ustazah Fatimah".into();
+    update_auto_recap(&auto_dir, &[r1_updated, r2]).unwrap();
+    let merged = load_rekap_csv(&auto_csv);
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].wa_recipient, "Ustazah Fatimah");
+}
+
+#[test]
+fn duplicate_detection_flags_exact_sha256_semantic_and_disk_matches_and_unchecks() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("inbox");
+    fs::create_dir_all(&root).unwrap();
+    let cfg_path = dir.path().join("cfg.json");
+    let hist_path = dir.path().join("undo.json");
+
+    let f1 = root.join("scan_01.pdf");
+    let f2_exact = root.join("scan_01_copy.pdf");
+    let f3_semantic = root.join("scan_01_rephoto.jpg");
+    let f4_disk_dup = root.join("re_download_pln.pdf");
+    fs::write(&f1, b"exact-pdf-bytes-12345").unwrap();
+    fs::write(&f2_exact, b"exact-pdf-bytes-12345").unwrap();
+    fs::write(&f3_semantic, b"different-image-bytes-67890").unwrap();
+    fs::write(&f4_disk_dup, b"already-archived-pln-bytes").unwrap();
+
+    // Place identical file already on disk at destination for f4
+    let archived_dir = root.join("Listrik").join("2026-11");
+    fs::create_dir_all(&archived_dir).unwrap();
+    fs::write(
+        archived_dir.join("2026-11-25_PLN_Rp485000.pdf"),
+        b"already-archived-pln-bytes",
+    )
+    .unwrap();
+
+    let mut app = ResitRapihApp::new_for_test(AppConfig::default(), cfg_path, hist_path);
+    app.active_folder = Some(root.clone());
+
+    let indomaret_parsed = ParsedReceipt {
+        date: "2026-11-27".into(),
+        vendor: "Indomaret".into(),
+        amount: "Rp125000".into(),
+        currency: "Rp".into(),
+        invoice: "INV-2711".into(),
+        category: "Belanja".into(),
+        ..Default::default()
+    };
+
+    app.push_test_item(f1, indomaret_parsed.clone(), String::new());
+    app.push_test_item(f2_exact, indomaret_parsed.clone(), String::new());
+    app.push_test_item(f3_semantic, indomaret_parsed, String::new());
+    app.push_test_item(
+        f4_disk_dup,
+        ParsedReceipt {
+            date: "2026-11-25".into(),
+            vendor: "PLN".into(),
+            amount: "Rp485000".into(),
+            currency: "Rp".into(),
+            category: "Listrik".into(),
+            ..Default::default()
+        },
+        String::new(),
+    );
+
+    assert!(app.items[0].duplicate_of.is_none());
+    assert!(app.items[0].selected);
+
+    assert!(app.items[1]
+        .duplicate_of
+        .as_deref()
+        .unwrap()
+        .contains("Duplikat persis"));
+    assert!(!app.items[1].selected);
+
+    assert!(app.items[2]
+        .duplicate_of
+        .as_deref()
+        .unwrap()
+        .contains("Transaksi serupa"));
+    assert!(!app.items[2].selected);
+
+    assert!(app.items[3]
+        .duplicate_of
+        .as_deref()
+        .unwrap()
+        .contains("File identik sudah ada"));
+    assert!(!app.items[3].selected);
+}
+
+#[test]
+fn currency_parsing_live_formatting_guardian_mapping_and_clipboard_inbox() {
+    use resit_rapih::config::GuardianMapping;
+    use resit_rapih::parser::{
+        apply_guardian_mappings, format_currency_total, match_teacher_index_with_guardians,
+        parse_currency_and_value,
+    };
+    use resit_rapih::platform::save_clipboard_image_to_inbox;
+
+    // Currency parsing & formatting
+    assert_eq!(
+        parse_currency_and_value("Rp125000"),
+        Some(("Rp".to_string(), 125000.0))
+    );
+    assert_eq!(
+        parse_currency_and_value("RM45.90"),
+        Some(("RM".to_string(), 45.90))
+    );
+    assert_eq!(format_currency_total("Rp", 2_255_000.0), "Rp 2.255.000");
+    assert_eq!(format_currency_total("RM", 150.0), "RM 150");
+    assert_eq!(format_currency_total("RM", 150.5), "RM 150.50");
+
+    // Guardian mapping auto-tags bank transfer slip as Yuran Siswa & matches teacher via class note
+    let bank_slip = "BCA MOBILE\nTransfer Berhasil\nTanggal: 27/11/2026\nDari Rekening: HENDRA WIJAYA\nNominal: Rp 750.000";
+    let mut parsed = parse_receipt_text(bank_slip, &[], None);
+    assert!(!parsed.is_student_fee);
+    assert!(parsed.student_name.is_empty());
+
+    let guardians = vec![GuardianMapping {
+        sender_keyword: "Hendra Wijaya".into(),
+        student_name: "Siti Aisyah".into(),
+        class_or_note: "Kelas 3B".into(),
+    }];
+    let matched = apply_guardian_mappings(&mut parsed, bank_slip, &guardians);
+    assert!(matched.is_some());
+    assert!(parsed.is_student_fee);
+    assert_eq!(parsed.category, "Yuran Siswa");
+    assert_eq!(parsed.student_name, "Siti Aisyah");
+
+    let teachers = vec![
+        TeacherContact {
+            name: "Ustaz Mahmud".into(),
+            phone: "60123456789".into(),
+            student_keywords: "Kelas 4A".into(),
+        },
+        TeacherContact {
+            name: "Ustazah Fatimah".into(),
+            phone: "081234567890".into(),
+            student_keywords: "Kelas 3B".into(),
+        },
+    ];
+    let teacher_idx = match_teacher_index_with_guardians(&teachers, &parsed, bank_slip, &guardians);
+    assert_eq!(teacher_idx, Some(1));
+
+    // Clipboard RGBA image saved cleanly as PNG
+    let dir = tempdir().unwrap();
+    let rgba = vec![255u8; 4 * 4 * 4];
+    let saved = save_clipboard_image_to_inbox(4, 4, rgba, Some(dir.path())).unwrap();
+    assert!(saved.exists());
+    assert!(saved
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("Tempel_"));
+    assert_eq!(saved.extension().unwrap(), "png");
+}
+
+#[test]
+fn waha_seven_layer_antiban_engine_all_layers_end_to_end() {
+    use resit_rapih::config::AntiBanPreset;
+    use resit_rapih::waha::{
+        compute_inter_message_delay_secs, execute_waha_batch_safe, sanitize_caption_anti_spam,
+        vary_caption_natural, WahaBatchJob, WahaHistoryStatus, WahaJobOutcome, WahaLedger,
+        WahaSendOptions,
+    };
+
+    // Layer 3 & Layer 5 unit assertions
+    let mut cfg = WahaConfig::default();
+    cfg.anti_ban.apply_preset(AntiBanPreset::StandardSafe);
+    for seed in 0..25 {
+        let same_d = compute_inter_message_delay_secs(&cfg.anti_ban, true, seed);
+        let diff_d = compute_inter_message_delay_secs(&cfg.anti_ban, false, seed);
+        assert!((4..=8).contains(&same_d));
+        assert!((12..=24).contains(&diff_d));
+    }
+    let sample_cap = "Assalamualaikum Ustaz Mahmud,\nLihat http://spam.example/x\nTerima kasih.";
+    let sanitized = sanitize_caption_anti_spam(sample_cap);
+    assert!(!sanitized.contains("http://"));
+    assert!(sanitized.contains("[tautan-dihapus]"));
+
+    let mut greetings = std::collections::HashSet::new();
+    let mut closings = std::collections::HashSet::new();
+    for s in 0..30 {
+        let v = vary_caption_natural(sample_cap, s);
+        greetings.insert(v.lines().next().unwrap().to_string());
+        closings.insert(v.lines().last().unwrap().to_string());
+    }
+    assert_eq!(greetings.len(), 3);
+    assert_eq!(closings.len(), 3);
+
+    // Mock WAHA server supporting check-exists, sendSeen, startTyping, stopTyping, sendFile, and 500 failure mode
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let paths_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let paths_clone = Arc::clone(&paths_log);
+    let fail_send_file = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_clone = Arc::clone(&fail_send_file);
+
+    // Expected requests:
+    // Batch A:
+    //   Job 0 (unregistered 628000000000): 1x GET check-exists -> false (blocked!)
+    //   Job 1 (valid 60123456789): 1x GET check-exists -> true, POST sendSeen, POST startTyping, POST stopTyping, POST sendFile (5 reqs)
+    //   Job 2 (duplicate of Job 1 within 10 min): 0 reqs (blocked by Layer 6!)
+    // Batch B (force_resend = true on Job 1, JID already cached in verified_jids!):
+    //   POST sendSeen, POST startTyping, POST stopTyping, POST sendFile (4 reqs)
+    // Batch C (rate limit max_per_minute = 2 already reached):
+    //   0 reqs (deferred by Layer 4!)
+    // Batch D (circuit breaker with 4 jobs, sendFile returns HTTP 500):
+    //   3 jobs each do sendSeen + startTyping + stopTyping + sendFile(500) = 12 reqs, 4th job deferred with 0 reqs!
+    // Total = 1 + 5 + 4 + 12 = 22 requests
+    let handle = thread::spawn(move || {
+        for _ in 0..22 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if expected_total.is_none() {
+                            if let Some(h_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let header_str = String::from_utf8_lossy(&buf[..h_end]);
+                                let content_len = header_str
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        if k.eq_ignore_ascii_case("content-length") {
+                                            v.trim().parse::<usize>().ok()
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(h_end + 4 + content_len);
+                            }
+                        }
+                        if let Some(t) = expected_total {
+                            if buf.len() >= t {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let raw = String::from_utf8_lossy(&buf);
+            let first_line = raw.lines().next().unwrap_or("");
+            let path = first_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
+            paths_clone.lock().unwrap().push(path.clone());
+
+            let (status, body) = if path.starts_with("/api/contacts/check-exists") {
+                if path.contains("phone=628000000000") {
+                    ("HTTP/1.1 200 OK", r#"{"numberExists":false}"#)
+                } else {
+                    ("HTTP/1.1 200 OK", r#"{"numberExists":true}"#)
+                }
+            } else if path == "/api/sendFile"
+                && fail_clone.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                (
+                    "HTTP/1.1 500 Internal Server Error",
+                    r#"{"error":"WAHA down"}"#,
+                )
+            } else if path == "/api/sendFile" {
+                ("HTTP/1.1 200 OK", r#"{"id":"msg_ok_antiban"}"#)
+            } else {
+                ("HTTP/1.1 200 OK", r#"{"ok":true}"#)
+            };
+
+            let resp = format!(
+                "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let dir = tempdir().unwrap();
+    let pdf_path = dir.path().join("2026-11-27_Madrasah_RM150.pdf");
+    fs::write(&pdf_path, b"%PDF-1.4\nantiban-test").unwrap();
+
+    cfg.base_url = format!("http://{addr}");
+    cfg.session = "default".into();
+    cfg.anti_ban.max_per_minute = 2;
+
+    let mut ledger = WahaLedger::default();
+    let make_job = |entry_idx: usize, phone: &str, sha: &str| WahaBatchJob {
+        entry_idx,
+        item_id: entry_idx as u64 + 1,
+        history_id: None,
+        file_path: pdf_path.clone(),
+        filename: "2026-11-27_Madrasah_RM150.pdf".into(),
+        file_sha256: sha.into(),
+        student_name: "Ahmad Fauzi".into(),
+        amount: "RM150".into(),
+        date: "2026-11-27".into(),
+        recipient_label: "Ustaz Mahmud".into(),
+        chat_id: phone.into(),
+        caption: "Assalamualaikum Ustaz Mahmud,\nResit yuran.\nTerima kasih.".into(),
+    };
+
+    // Batch A: unregistered number + valid send + 10-min duplicate guard
+    let mut outcomes_a = Vec::new();
+    let rep_a = execute_waha_batch_safe(
+        &cfg,
+        &[
+            make_job(0, "628000000000", "sha_a"),
+            make_job(1, "60123456789", "sha_b"),
+            make_job(2, "60123456789", "sha_b"),
+        ],
+        &mut ledger,
+        WahaSendOptions {
+            fast_test_mode: true,
+            force_resend: false,
+            seed_override: Some(7),
+        },
+        |ev| {
+            if let resit_rapih::waha::WahaBatchEvent::ItemDone { outcome, .. } = ev {
+                outcomes_a.push(outcome);
+            }
+        },
+    );
+    assert_eq!(rep_a.failed, 1);
+    assert_eq!(rep_a.sent, 1);
+    assert_eq!(rep_a.skipped_duplicate, 1);
+    assert!(matches!(&outcomes_a[0], WahaJobOutcome::Failed(m) if m.contains("tidak terdaftar")));
+    assert!(matches!(&outcomes_a[1], WahaJobOutcome::Sent(_)));
+    assert!(matches!(
+        &outcomes_a[2],
+        WahaJobOutcome::SkippedDuplicate(_)
+    ));
+
+    // Batch B: force_resend overrides 10-min dedup guard (and skips check-exists via verified_jids cache)
+    let rep_b = execute_waha_batch_safe(
+        &cfg,
+        &[make_job(0, "60123456789", "sha_b")],
+        &mut ledger,
+        WahaSendOptions {
+            fast_test_mode: true,
+            force_resend: true,
+            seed_override: Some(8),
+        },
+        |_| {},
+    );
+    assert_eq!(rep_b.sent, 1);
+
+    // Batch C: max_per_minute = 2 reached -> deferred to WahaLedger as PendingRetry!
+    let rep_c = execute_waha_batch_safe(
+        &cfg,
+        &[make_job(0, "60123456789", "sha_c")],
+        &mut ledger,
+        WahaSendOptions {
+            fast_test_mode: true,
+            force_resend: false,
+            seed_override: Some(9),
+        },
+        |_| {},
+    );
+    assert_eq!(rep_c.deferred, 1);
+    assert!(ledger
+        .records
+        .iter()
+        .any(|r| matches!(r.status, WahaHistoryStatus::PendingRetry { .. })));
+
+    // Batch D: raise rate limit, turn on 500 errors, verify 3-strike circuit breaker defers 4th job!
+    cfg.anti_ban.max_per_minute = 20;
+    fail_send_file.store(true, std::sync::atomic::Ordering::SeqCst);
+    let rep_d = execute_waha_batch_safe(
+        &cfg,
+        &[
+            make_job(0, "60123456789", "sha_d1"),
+            make_job(1, "60123456789", "sha_d2"),
+            make_job(2, "60123456789", "sha_d3"),
+            make_job(3, "60123456789", "sha_d4"),
+        ],
+        &mut ledger,
+        WahaSendOptions {
+            fast_test_mode: true,
+            force_resend: true,
+            seed_override: Some(10),
+        },
+        |_| {},
+    );
+    assert!(rep_d.circuit_breaker_tripped);
+    assert_eq!(rep_d.failed, 3);
+    assert_eq!(rep_d.deferred, 1);
+
+    handle.join().unwrap();
+
+    // Verify exact endpoint sequence for Job 1 (indices 1..6): check-exists -> sendSeen -> startTyping -> stopTyping -> sendFile
+    let logged = paths_log.lock().unwrap();
+    assert_eq!(logged.len(), 22);
+    assert!(logged[0].starts_with("/api/contacts/check-exists?phone=628000000000"));
+    assert!(logged[1].starts_with("/api/contacts/check-exists?phone=60123456789"));
+    assert_eq!(logged[2], "/api/sendSeen");
+    assert_eq!(logged[3], "/api/startTyping");
+    assert_eq!(logged[4], "/api/stopTyping");
+    assert_eq!(logged[5], "/api/sendFile");
+
+    // Verify ledger save/reload persistence
+    let ledger_path = dir.path().join("waha_ledger.json");
+    ledger.save_to(&ledger_path).unwrap();
+    let reloaded = WahaLedger::load_from(&ledger_path);
+    assert!(reloaded.verified_jids.contains("60123456789@c.us"));
+    assert!(reloaded.pending_or_failed_count() >= 4);
 }

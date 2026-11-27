@@ -1,10 +1,11 @@
 use eframe::egui;
 use image::RgbaImage;
-use resit_rapih::config::{AppConfig, TeacherContact, ThemeMode};
+use resit_rapih::config::{AppConfig, GuardianMapping, TeacherContact, ThemeMode};
 use resit_rapih::extractor::{ExtractionSource, ThumbnailData};
 use resit_rapih::parser::ParsedReceipt;
 use resit_rapih::platform::generate_app_icon;
 use resit_rapih::ui::{ItemStatus, QueueItem, ResitRapihApp, SettingsTab, WahaTestState};
+use resit_rapih::waha::{now_epoch_secs, WahaHistoryEntry, WahaHistoryStatus};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -116,6 +117,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            file_sha256: "a1b2c3d40001".into(),
+            duplicate_of: None,
         },
         QueueItem {
             id: 2,
@@ -142,6 +145,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            file_sha256: "a1b2c3d40002".into(),
+            duplicate_of: None,
         },
         QueueItem {
             id: 3,
@@ -168,6 +173,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            file_sha256: "a1b2c3d40003".into(),
+            duplicate_of: None,
         },
         QueueItem {
             id: 4,
@@ -194,6 +201,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            file_sha256: "a1b2c3d40004".into(),
+            duplicate_of: None,
         },
         QueueItem {
             id: 5,
@@ -220,32 +229,36 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: false,
             status: ItemStatus::NeedsReview("Perlu cek: nominal belum terbaca".into()),
             wa_sent_to: None,
+            file_sha256: "a1b2c3d40005".into(),
+            duplicate_of: None,
         },
         QueueItem {
             id: 6,
-            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\BBM\2026-11\2026-11-15_Pertamina_Rp250000.jpg"),
-            original_name: "2026-11-15_Pertamina_Rp250000.jpg".into(),
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\IMG_20261127_091422_copy.jpg"),
+            original_name: "IMG_20261127_091422_copy.jpg".into(),
             parsed: ParsedReceipt {
-                date: "2026-11-15".into(),
+                date: "2026-11-27".into(),
                 date_from_file_mtime: false,
-                vendor: "Pertamina".into(),
-                amount: "Rp250000".into(),
+                vendor: "Indomaret".into(),
+                amount: "Rp125000".into(),
                 currency: "Rp".into(),
-                invoice: "SPBU-3412".into(),
-                category: "BBM".into(),
+                invoice: "INV-2711-0914".into(),
+                category: "Belanja".into(),
                 is_student_fee: false,
                 student_name: String::new(),
             },
-            raw_text: "PERTAMINA SPBU 34.129\nPertamax: Rp 250.000".into(),
+            raw_text: "PT INDOMARCO PRISMATAMA\nTOTAL BAYAR Rp 125.000".into(),
             source: ExtractionSource::OfflineOcr,
             thumbnail: None,
             texture: None,
             target_name: String::new(),
             target_subfolder: PathBuf::new(),
             target_dir: PathBuf::new(),
-            selected: false,
-            status: ItemStatus::AlreadyMatching,
+            selected: true,
+            status: ItemStatus::Ready,
             wa_sent_to: None,
+            file_sha256: "a1b2c3d40001".into(),
+            duplicate_of: None,
         },
         QueueItem {
             id: 7,
@@ -272,6 +285,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: false,
             status: ItemStatus::Renamed,
             wa_sent_to: Some("Ustaz Mahmud".into()),
+            file_sha256: "a1b2c3d40007".into(),
+            duplicate_of: None,
         },
     ];
     app.selected_item_id = Some(1);
@@ -301,9 +316,88 @@ fn configure_demo_waha(app: &mut ResitRapihApp) {
             student_keywords: "Tahfiz, Asrama".to_string(),
         },
     ];
+    app.config.guardian_mappings = vec![
+        GuardianMapping {
+            sender_keyword: "HENDRA WIJAYA".to_string(),
+            student_name: "Siti Aisyah".to_string(),
+            class_or_note: "Kelas 3B".to_string(),
+        },
+        GuardianMapping {
+            sender_keyword: "MOHD FAIZAL".to_string(),
+            student_name: "Ahmad Fauzi".to_string(),
+            class_or_note: "Kelas 4A".to_string(),
+        },
+    ];
     app.waha_test_state = WahaTestState::Ok(
         "Terhubung: Sesi 'default' aktif (WORKING) - Akun: Bendahara Madrasah".to_string(),
     );
+
+    let now = now_epoch_secs();
+    app.waha_ledger.sent_timestamps = vec![
+        now.saturating_sub(1800),
+        now.saturating_sub(1200),
+        now.saturating_sub(420),
+    ];
+    app.waha_ledger.records = vec![
+        WahaHistoryEntry {
+            id: "demo_1".into(),
+            timestamp: "2026-11-27 09:12:04".into(),
+            epoch_secs: now.saturating_sub(1800),
+            file_path: PathBuf::from(
+                r"C:\Users\Admin\Documents\Struk_Nov_2026\Yuran Siswa\2026-11\2026-11-27_MadrasahAlHikmah_RM150.pdf",
+            ),
+            filename: "2026-11-27_MadrasahAlHikmah_RM150.pdf".into(),
+            file_sha256: "a1b2c3d40007".into(),
+            student_name: "Ahmad Fauzi".into(),
+            amount: "RM150".into(),
+            date: "2026-11-27".into(),
+            recipient_name: "Ustaz Mahmud".into(),
+            chat_id: "60123456789@c.us".into(),
+            caption: "Assalamualaikum Ustaz Mahmud, resit yuran Ahmad Fauzi.".into(),
+            status: WahaHistoryStatus::Sent {
+                msg_id: "true_60123456789@c.us_3EB0A1".into(),
+            },
+        },
+        WahaHistoryEntry {
+            id: "demo_2".into(),
+            timestamp: "2026-11-27 09:20:41".into(),
+            epoch_secs: now.saturating_sub(420),
+            file_path: PathBuf::from(
+                r"C:\Users\Admin\Documents\Struk_Nov_2026\Yuran Siswa\2026-11\2026-11-27_SDITAlAzhar_Rp750000.jpg",
+            ),
+            filename: "2026-11-27_SDITAlAzhar_Rp750000.jpg".into(),
+            file_sha256: "b2c3d4e50008".into(),
+            student_name: "Siti Aisyah".into(),
+            amount: "Rp750000".into(),
+            date: "2026-11-27".into(),
+            recipient_name: "Ustazah Fatimah".into(),
+            chat_id: "6281234567890@c.us".into(),
+            caption: "Bismillah, Assalamualaikum Ustazah Fatimah, resit SPP Siti Aisyah.".into(),
+            status: WahaHistoryStatus::Sent {
+                msg_id: "true_6281234567890@c.us_3EB0B4".into(),
+            },
+        },
+        WahaHistoryEntry {
+            id: "demo_3".into(),
+            timestamp: "2026-11-27 09:25:10".into(),
+            epoch_secs: now.saturating_sub(90),
+            file_path: PathBuf::from(
+                r"C:\Users\Admin\Documents\Struk_Nov_2026\Yuran Siswa\2026-11\2026-11-27_TahfizDarulQuran_Rp500000.pdf",
+            ),
+            filename: "2026-11-27_TahfizDarulQuran_Rp500000.pdf".into(),
+            file_sha256: "c3d4e5f60009".into(),
+            student_name: "Muhammad Bilal".into(),
+            amount: "Rp500000".into(),
+            date: "2026-11-27".into(),
+            recipient_name: "Grup Wali Kelas 4A".into(),
+            chat_id: "120363041234567890@g.us".into(),
+            caption: "Assalamualaikum wr. wb. Grup Wali Kelas 4A, resit yuran Muhammad Bilal."
+                .into(),
+            status: WahaHistoryStatus::PendingRetry {
+                reason: "Batas aman per menit tercapai (6/6), disimpan ke Antrean Tertunda".into(),
+            },
+        },
+    ];
 }
 
 struct ShotHarness {
@@ -318,7 +412,7 @@ impl ShotHarness {
     fn configure_stage(&mut self) {
         match self.stage {
             0 => {
-                // Stage 0: Loaded Light theme ("Kertas Struk") + Inspector open
+                // Stage 0: Loaded Light theme ("Kertas Struk") + Inspector open + Live Totals + Duplicate pill
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.settings_open = false;
                 self.inner.waha_modal.open = false;
@@ -332,14 +426,14 @@ impl ShotHarness {
                 self.inner.waha_modal.open = false;
             }
             2 => {
-                // Stage 2: Settings modal Tab 1 (OCR & AI Vision) in Light theme
+                // Stage 2: Settings modal Tab 2 (OCR & AI Vision) in Light theme
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.waha_modal.open = false;
                 self.inner.settings_tab = SettingsTab::OcrAndAi;
                 self.inner.settings_open = true;
             }
             3 => {
-                // Stage 3: Empty state dropzone in Light theme
+                // Stage 3: Empty state dropzone in Light theme (with Tempel Clipboard)
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.settings_open = false;
                 self.inner.waha_modal.open = false;
@@ -348,7 +442,7 @@ impl ShotHarness {
                 self.inner.active_folder = None;
             }
             4 => {
-                // Stage 4: Post-rename "Kirim Resit Yuran ke Guru via WAHA" modal
+                // Stage 4: Post-rename "Kirim Resit Yuran ke Guru via WAHA" modal with Anti-Ban banner
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.settings_open = false;
                 configure_demo_waha(&mut self.inner);
@@ -357,7 +451,7 @@ impl ShotHarness {
                 self.inner.open_waha_send_modal_for_items(&[7]);
             }
             5 => {
-                // Stage 5: Settings modal Tab 3 (WAHA & Daftar Guru)
+                // Stage 5: Settings modal Tab 3 (WAHA & Anti-Ban + Daftar Guru + Pemetaan Wali)
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.waha_modal.open = false;
                 configure_demo_waha(&mut self.inner);
@@ -365,10 +459,18 @@ impl ShotHarness {
                 self.inner.settings_open = true;
             }
             6 => {
-                // Stage 6: Settings modal Tab 1 (Folder & Arsip)
+                // Stage 6: Settings modal Tab 1 (Folder & Ekspor + Explorer context menu)
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.waha_modal.open = false;
                 self.inner.settings_tab = SettingsTab::FolderAndArchive;
+                self.inner.settings_open = true;
+            }
+            7 => {
+                // Stage 7: Settings modal Tab 4 (Riwayat WAHA & Anti-Ban Health)
+                self.inner.config.theme = ThemeMode::Light;
+                self.inner.waha_modal.open = false;
+                configure_demo_waha(&mut self.inner);
+                self.inner.settings_tab = SettingsTab::WahaHistory;
                 self.inner.settings_open = true;
             }
             _ => {}
@@ -383,7 +485,8 @@ impl ShotHarness {
             3 => "resit-rapih-empty.png",
             4 => "resit-rapih-waha-send.png",
             5 => "resit-rapih-waha-settings.png",
-            _ => "resit-rapih-folders.png",
+            6 => "resit-rapih-folders.png",
+            _ => "resit-rapih-waha-history.png",
         }
     }
 }
@@ -416,7 +519,7 @@ impl eframe::App for ShotHarness {
             self.stage += 1;
             self.frames_in_stage = 0;
             self.waiting_shot = false;
-            if self.stage >= 7 {
+            if self.stage >= 8 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }

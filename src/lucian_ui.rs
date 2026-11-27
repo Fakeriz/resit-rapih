@@ -363,6 +363,10 @@ pub enum UxIcon {
     Trash,
     Eye,
     EyeOff,
+    Clipboard,
+    Download,
+    Shield,
+    History,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: UxIcon, color: Color32) {
@@ -586,6 +590,56 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: UxIcon, color: Color32) {
                 stroke,
             ));
             painter.line_segment([p(0.18, 0.18), p(0.82, 0.82)], stroke);
+        }
+        UxIcon::Clipboard => {
+            let clip = vec![p(0.36, 0.14), p(0.64, 0.14), p(0.64, 0.28), p(0.36, 0.28)];
+            painter.add(Shape::closed_line(clip, stroke));
+            let board = vec![
+                p(0.36, 0.22),
+                p(0.20, 0.22),
+                p(0.20, 0.86),
+                p(0.80, 0.86),
+                p(0.80, 0.22),
+                p(0.64, 0.22),
+            ];
+            painter.add(Shape::line(board, stroke));
+            painter.line_segment([p(0.34, 0.48), p(0.66, 0.48)], stroke);
+            painter.line_segment([p(0.34, 0.66), p(0.58, 0.66)], stroke);
+        }
+        UxIcon::Download => {
+            painter.line_segment([p(0.50, 0.16), p(0.50, 0.64)], stroke);
+            painter.add(Shape::line(
+                vec![p(0.28, 0.44), p(0.50, 0.66), p(0.72, 0.44)],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![p(0.18, 0.64), p(0.18, 0.82), p(0.82, 0.82), p(0.82, 0.64)],
+                stroke,
+            ));
+        }
+        UxIcon::Shield => {
+            let pts = vec![
+                p(0.50, 0.12),
+                p(0.84, 0.26),
+                p(0.82, 0.56),
+                p(0.50, 0.88),
+                p(0.18, 0.56),
+                p(0.16, 0.26),
+            ];
+            painter.add(Shape::closed_line(pts, stroke));
+            painter.add(Shape::line(
+                vec![p(0.35, 0.52), p(0.46, 0.63), p(0.66, 0.38)],
+                stroke,
+            ));
+        }
+        UxIcon::History => {
+            let c = rect.center();
+            let r = rect.width() * 0.34;
+            paint_arc_stroke(painter, c, r, -PI * 0.65, PI * 1.15, stroke);
+            painter.line_segment([p(0.16, 0.22), p(0.18, 0.42)], stroke);
+            painter.line_segment([p(0.18, 0.42), p(0.36, 0.36)], stroke);
+            painter.line_segment([p(0.50, 0.32), p(0.50, 0.52)], stroke);
+            painter.line_segment([p(0.50, 0.52), p(0.64, 0.60)], stroke);
         }
     }
 }
