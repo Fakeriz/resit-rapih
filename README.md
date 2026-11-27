@@ -1,6 +1,20 @@
 # ResitRapih
 
-Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, dan struk (**PDF**, **JPG**, **JPEG**, **PNG**), lalu merapikan nama filenya secara otomatis berdasarkan template yang dapat disesuaikan.
+Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama filenya secara otomatis, lalu menawarkan pengiriman langsung ke **Guru via WAHA (WhatsApp HTTP API)**.
+
+> **Unduh Langsung (Windows 10/11 64-bit)**: Ambil file tunggal [`ResitRapih.exe`](https://github.com/Fakeriz/resit-rapih/releases/latest) pada halaman **Releases** (tanpa instalasi dan tanpa DLL tambahan).
+
+![Tampilan Utama ResitRapih - Tema Kertas Struk](docs/resit-rapih-light.png)
+
+## Tangkapan Layar Antarmuka
+
+| Kirim Resit Yuran ke Guru via WAHA | Pengaturan WAHA & Daftar Guru |
+| --- | --- |
+| ![Kirim Resit via WAHA](docs/resit-rapih-waha-send.png) | ![Pengaturan WAHA dan Guru](docs/resit-rapih-waha-settings.png) |
+
+| Tema Gelap (Meja Malam) | Halaman Awal Dropzone |
+| --- | --- |
+| ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) | ![Halaman Dropzone](docs/resit-rapih-empty.png) |
 
 ## Fitur Utama
 
