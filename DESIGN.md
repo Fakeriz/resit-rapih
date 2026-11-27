@@ -1,59 +1,48 @@
-# ResitRapih Design System
+# ResitRapih Design System (v2 - Lucian UX/UI Edition)
 
 ## Design Read
-Desktop utility for everyday finance and receipt organization, in a Warm Paper & Ink Ledger visual language, dial ENERGY 2 / RHYTHM 2 / MOTION 1.
+Desktop utility for everyday finance, utility bill, and student-fee (`Yuran Siswa`) receipt organization, combining a **Warm Paper & Ink Ledger** visual language with **Lucian UX/UI (`lucianlabs.dev/uxui-prompt`)** interactive primitives, **Emil Kowalski's Design Engineering** motion discipline, and **Apple Fluid Interface** spatial hierarchy.
 
-## Visual Philosophy
-ResitRapih handles sensitive financial paperwork (receipts, invoices, utility bills, tax slips). The interface should feel like a well-organized accounting desk: calm, crisp, high-contrast, scannable at a glance, and immediately trustworthy. Every pixel serves decision-making: verifying extracted dates, vendor names, and totals before committing a batch rename.
+## Typography & Iconography
+- **Primary UI Sans**: Embedded `Inter-Regular.otf` (`Proportional`) paired with `Inter-SemiBold.otf` (`FontFamily::Name("semibold")`) for headings, active tabs, table headers, and primary CTAs.
+- **Tabular Monospace**: Embedded `JetBrainsMono-Medium.ttf` (`Monospace`) for ISO dates, totals, invoice numbers, WhatsApp JIDs, and target filename previews so digits align cleanly across rows.
+- **Geometric Vector Icons**: 21 custom anti-aliased `1.6px` stroke icons (`UxIcon` rendered via `egui::Painter`), zero decorative emojis.
+- **Anti-Slop & Accessibility Guardrails**:
+  - Zero em dashes anywhere in UI strings, tooltips, placeholders, or documentation.
+  - Real Unicode ellipsis (`…`) for placeholders and in-progress labels.
+  - `reduced_motion` toggle (`Kurangi animasi (Reduced Motion)`) collapses transitions to `0ms` while preserving clear state changes.
+  - WCAG AA contrast (`>= 4.5:1`) verified by automated tests across both Light and Dark themes.
 
-### Craft & Anti-Slop Guardrails
-- No em dashes anywhere in UI strings, labels, tooltips, or placeholders. Use colons, commas, periods, or hyphens.
-- No decorative emojis in headers, buttons, badges, or table cells. Use crisp geometric vector icons rendered with `egui::Painter` or clean typographic labels.
-- No neon glows, purple-blue gradients, fake counters, or non-functional buttons. Every control performs a real action.
-- Both Light ("Kertas Struk") and Dark ("Meja Malam") themes maintain WCAG AA contrast (>= 4.5:1 for normal text and badges).
-
-## Color Palette & Contrast Rationale
+## Lucian `--ux-*` Token Mapping (`UxTokens`)
 
 ### Light Theme: "Kertas Struk" (Default)
-| Token | Hex | Usage | Contrast vs Surface |
-| --- | --- | --- | --- |
-| Window Canvas | `#F6F4EF` | Warm receipt-paper backdrop | Base |
-| Surface / Card | `#FFFFFF` | Queue table, inspector panel, modals | Base |
-| Subtle Surface | `#EFECE4` | Toolbar strips, dropzone fill, row hover | Subtle tint |
-| Hairline Border | `#DDD7CA` | Table dividers, input frames, panel strokes | Clear separation |
-| Primary Ink | `#1C1B18` | Headings, filenames, totals | 16.5:1 on `#FFFFFF`, 15.1:1 on `#F6F4EF` |
-| Muted Ink | `#57534A` | Metadata, secondary labels, shortcuts | 7.4:1 on `#FFFFFF`, 6.8:1 on `#F6F4EF` |
-| Primary Accent | `#166534` | Primary CTA (Forest Jade), active tabs | 7.2:1 with `#FFFFFF` text |
-| Accent Hover | `#14532D` | Primary CTA hover state | 9.1:1 with `#FFFFFF` text |
-| Badge Ready | `#166534` on `#DCFCE7` | File ready for rename | 6.6:1 |
-| Badge Review | `#9A3412` on `#FFEDD5` | Missing/uncertain field or fallback date | 6.1:1 |
-| Badge Done | `#1E40AF` on `#DBEAFE` | Renamed or already matching | 7.1:1 |
-| Badge Error | `#991B1B` on `#FEE2E2` | Locked file, parse failure, or I/O error | 6.8:1 |
+| Token | Value | Usage |
+| --- | --- | --- |
+| `--ux-page` | `#F4F2EE` | Warm stone-paper application canvas |
+| `--ux-surface` | `#FFFFFF` | Cards, ledger table, inspector drawer, frameless modals |
+| `--ux-surface-2` | `#F5F3EF` | Segmented tab rails, KV tiles, subtle buttons |
+| `--ux-surface-3` | `#EAE7E1` | Inactive switch tracks, secondary chips |
+| `--ux-ink` / `--ux-ink-2` / `--ux-ink-3` | `#16151B` / `#524E5A` / `#6E6A78` | Primary, secondary, and tertiary text |
+| `--ux-line` / `--ux-line-2` | `#E2DFD8` / `#CEC9BF` | Card hairlines and interactive field borders |
+| `--ux-accent` / `--ux-accent-ink` | `#156F3D` / `#FFFFFF` | Primary Forest Jade CTA & active indicators (`> 6.1:1`) |
+| Semantic Badges | Mint `#DCFCE7`/`#14532D`, Warn `#FEF3C7`/`#92400E`, Info `#DBEAFE`/`#1E40AF`, Danger `#FFE4E6`/`#9F1239` | `Siap`, `Terkirim WA`, `Perlu Cek`, `Selesai`, `Gagal` |
 
 ### Dark Theme: "Meja Malam"
-| Token | Hex | Usage | Contrast vs Surface |
-| --- | --- | --- | --- |
-| Window Canvas | `#141615` | Deep slate-charcoal desk | Base |
-| Surface / Card | `#1D201F` | Queue table, inspector panel, modals | Base |
-| Subtle Surface | `#252928` | Toolbar strips, dropzone fill, row hover | Subtle elevation |
-| Hairline Border | `#313735` | Table dividers, input frames, panel strokes | Crisp edge |
-| Primary Ink | `#F2F0EA` | Headings, filenames, totals | 14.8:1 on `#1D201F` |
-| Muted Ink | `#A8A49A` | Metadata, secondary labels, shortcuts | 6.4:1 on `#1D201F` |
-| Primary Accent | `#22C55E` | Primary CTA (Emerald) | 9.2:1 with `#091E11` text |
-| Accent Hover | `#4ADE80` | Primary CTA hover state | 11.4:1 with `#091E11` text |
-| Badge Ready | `#86EFAC` on `#143322` | File ready for rename | 9.5:1 |
-| Badge Review | `#FDBA74` on `#3B2110` | Needs manual check | 8.6:1 |
-| Badge Done | `#93C5FD` on `#172747` | Renamed or already matching | 8.1:1 |
-| Badge Error | `#FCA5A5` on `#3F1517` | Error state | 8.0:1 |
+| Token | Value | Usage |
+| --- | --- | --- |
+| `--ux-page` | `#0C0E13` | Deep night-slate canvas |
+| `--ux-surface` | `#151821` | Elevated cards, ledger table, inspector, modals |
+| `--ux-surface-2` / `--ux-surface-3` | `#1D212D` / `#272C3B` | Segmented tab tracks, KV summary tiles, inputs |
+| `--ux-ink` / `--ux-ink-2` / `--ux-ink-3` | `#F4F0E8` / `#B8B4AC` / `#8E8A84` | High-contrast night typography |
+| `--ux-line` / `--ux-line-2` | `#262B38` / `#363D4E` | Crisp dark hairlines and control borders |
+| `--ux-accent` / `--ux-accent-ink` | `#34D399` / `#062016` | Vibrant Emerald CTA & active indicators (`> 10:1`) |
 
-## Layout & Information Hierarchy
-1. **Top Command Bar**: Brand mark (`ResitRapih`) + folder pill, primary folder/file pickers, rescan, Auto-Watch toggle (+ instant rename option), OCR/AI settings trigger, and Light/Dark theme switch.
-2. **Template & Filter Strip**: Live filename template editor, one-click token chips (`+ {date}`, `+ {vendor}`, `+ {amount}`, `+ {category}`, `+ {invoice}`), preset selector, live example output, search filter, and status tabs (`Semua`, `Siap`, `Perlu Cek`, `Selesai`).
-3. **Split Master-Detail Workspace**:
-   - **Left Queue Table**: Structured ledger rows with selection checkbox, original filename, extracted date, vendor, formatted amount, live target filename preview, and semantic status badge.
-   - **Right Inspector Drawer**: Preserved-aspect receipt thumbnail, direct inline editors for `Tanggal`, `Vendor`, `Total`, `No. Resit`, and `Kategori` (recomputing preview immediately), collapsible extracted text log with extraction source label, and single-file actions (`Rename File Ini`, `Buka Lokasi File`).
-4. **Bottom Action Bar**: Honest batch counts, `Undo Terakhir (Ctrl+Z)` button showing last batch size, and primary CTA `Rename Terpilih (N File)`.
-5. **Empty, Loading, and Error States**:
-   - Empty state: Centered dashed ledger dropzone listing supported formats (`PDF, JPG, PNG`), quick action buttons, and real keyboard shortcuts.
-   - Loading state: Non-blocking background scan with determinate progress bar and active filename readout.
-   - Error state: Dismissible inline alert banner with exact error reason (e.g. file locked by another app or invalid API key).
+## Ported Lucian UX/UI Elements (`src/lucian_ui.rs`)
+1. **`#416` Tabs** (`https://lucianlabs.dev/uxui-prompt/#416`): Sliding pill segmented control with animated thumb and count badges, used in the status filter bar and Settings modal tabs.
+2. **`#447` Day-night dark mode toggle** (`https://lucianlabs.dev/uxui-prompt/#447`): Painted sky switch in the top command bar morphing sun + clouds into cratered moon + stars.
+3. **`#433` Checkbox, radio and switch** (`https://lucianlabs.dev/uxui-prompt/#433`): Rounded bounce checkboxes, springing radios, and stretchy pill switches across the queue table, Auto-Watch, Inspector, and Settings.
+4. **`#432` File upload** (`https://lucianlabs.dev/uxui-prompt/#432`): Dashed dropzone card, folded-corner `PDF`/`JPG`/`PNG` document illustrations, table file-type pills, and circular scan progress ring.
+5. **`#273` Detail side panel from a list row** (`https://lucianlabs.dev/uxui-prompt/#273`): `3px` left accent bar on the active table row plus Inspector drawer with `<` / `>` (`J`/`K`) navigation, `N dari M` counter, and `SUMBER` / `STATUS` KV tiles.
+6. **`#430` Searchable assignee select** (`https://lucianlabs.dev/uxui-prompt/#430`): Colored initials avatars and searchable Guru picker popup inside the WAHA Send modal and Daftar Guru list.
+7. **`#435` Toast notifications** (`https://lucianlabs.dev/uxui-prompt/#435`): Floating toast card above the bottom bar with semantic icon, inline `Undo` pill button on rename batches, and thin bottom accent bar.
+8. **`#438` Loading to done button** (`https://lucianlabs.dev/uxui-prompt/#438`): Tactile buttons with `0.97` press squish, top inner highlight on primary CTAs, live status dot, and animated spinner for async WAHA operations.

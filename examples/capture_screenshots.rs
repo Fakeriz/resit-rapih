@@ -235,6 +235,30 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             status: ItemStatus::AlreadyMatching,
             wa_sent_to: None,
         },
+        QueueItem {
+            id: 7,
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\2026-11-27_MadrasahAlHikmah_RM150.pdf"),
+            original_name: "2026-11-27_MadrasahAlHikmah_RM150.pdf".into(),
+            parsed: ParsedReceipt {
+                date: "2026-11-27".into(),
+                date_from_file_mtime: false,
+                vendor: "MadrasahAlHikmah".into(),
+                amount: "RM150".into(),
+                currency: "RM".into(),
+                invoice: "MAH-2026-088".into(),
+                category: "Yuran Siswa".into(),
+                is_student_fee: true,
+                student_name: "Ahmad Fauzi".into(),
+            },
+            raw_text: "RESIT YURAN PENGAJIAN\nMadrasah Al-Hikmah\nTarikh: 27 Nov 2026\nNo. Resit: MAH-2026-088\nNama Murid: Ahmad Fauzi\nKelas: 4A\nJumlah Bayar: RM 150.00".into(),
+            source: ExtractionSource::PdfDigital,
+            thumbnail: None,
+            texture: None,
+            target_name: String::new(),
+            selected: false,
+            status: ItemStatus::Renamed,
+            wa_sent_to: Some("Ustaz Mahmud".into()),
+        },
     ];
     app.selected_item_id = Some(1);
     app.recompute_targets();
@@ -284,6 +308,7 @@ impl ShotHarness {
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.settings_open = false;
                 self.inner.waha_modal.open = false;
+                configure_demo_waha(&mut self.inner);
                 populate_demo_items(&mut self.inner);
             }
             1 => {
@@ -314,38 +339,8 @@ impl ShotHarness {
                 self.inner.settings_open = false;
                 configure_demo_waha(&mut self.inner);
                 populate_demo_items(&mut self.inner);
-                self.inner.items.insert(
-                    0,
-                    QueueItem {
-                        id: 99,
-                        path: PathBuf::from(
-                            r"C:\Users\Admin\Documents\Struk_Nov_2026\2026-11-27_MadrasahAlHikmah_RM150.pdf",
-                        ),
-                        original_name: "2026-11-27_MadrasahAlHikmah_RM150.pdf".into(),
-                        parsed: ParsedReceipt {
-                            date: "2026-11-27".into(),
-                            date_from_file_mtime: false,
-                            vendor: "MadrasahAlHikmah".into(),
-                            amount: "RM150".into(),
-                            currency: "RM".into(),
-                            invoice: "MAH-2026-088".into(),
-                            category: "Yuran Siswa".into(),
-                            is_student_fee: true,
-                            student_name: "Ahmad Fauzi".into(),
-                        },
-                        raw_text: "RESIT YURAN PENGAJIAN\nMadrasah Al-Hikmah\nTarikh: 27 Nov 2026\nNo. Resit: MAH-2026-088\nNama Murid: Ahmad Fauzi\nKelas: 4A\nJumlah Bayar: RM 150.00".into(),
-                        source: ExtractionSource::PdfDigital,
-                        thumbnail: None,
-                        texture: None,
-                        target_name: "2026-11-27_MadrasahAlHikmah_RM150.pdf".into(),
-                        selected: false,
-                        status: ItemStatus::Renamed,
-                        wa_sent_to: None,
-                    },
-                );
-                self.inner.selected_item_id = Some(99);
-                self.inner.recompute_targets();
-                self.inner.open_waha_send_modal_for_items(&[99]);
+                self.inner.selected_item_id = Some(7);
+                self.inner.open_waha_send_modal_for_items(&[7]);
             }
             5 => {
                 // Stage 5: Settings modal Tab 2 (WAHA & Daftar Guru)
@@ -401,17 +396,18 @@ impl eframe::App for ShotHarness {
                 return;
             }
             self.configure_stage();
+            ctx.clear_animations();
         }
 
         self.inner.render_ui(ctx);
         self.frames_in_stage += 1;
 
-        if !self.waiting_shot && self.frames_in_stage >= 5 {
+        if !self.waiting_shot && self.frames_in_stage >= 6 {
             self.waiting_shot = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }
 
-        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(60));
     }
 }
 
@@ -446,7 +442,8 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "ResitRapih",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            resit_rapih::lucian_ui::install_fonts(&cc.egui_ctx);
             let inner = ResitRapihApp::new_for_test(AppConfig::default(), cfg_path, hist_path);
             let mut harness = ShotHarness {
                 inner,

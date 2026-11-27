@@ -947,8 +947,131 @@ fn legacy_config_json_deserializes_with_waha_defaults() {
     .unwrap();
     let loaded = AppConfig::load_from(&cfg_path);
     assert_eq!(loaded.theme, ThemeMode::Dark);
+    assert!(!loaded.reduced_motion);
     assert_eq!(loaded.waha.session, "default");
     assert!(loaded.waha.humanize_typing);
     assert!(loaded.waha.auto_prompt_after_rename);
     assert!(loaded.teachers.is_empty());
+}
+
+#[test]
+fn ux_tokens_meet_wcag_aa_contrast_and_avatar_helpers_are_deterministic() {
+    use resit_rapih::lucian_ui::{
+        anim_time, avatar_color_for, avatar_initials, contrast_ratio, file_type_tag, UxTokens,
+    };
+
+    for theme in [ThemeMode::Light, ThemeMode::Dark] {
+        let t = UxTokens::for_theme(theme);
+        assert!(
+            contrast_ratio(t.ink, t.surface) >= 12.0,
+            "ink on surface contrast too low for {theme:?}"
+        );
+        assert!(
+            contrast_ratio(t.ink_2, t.surface) >= 4.5,
+            "ink_2 on surface contrast too low for {theme:?}"
+        );
+        assert!(
+            contrast_ratio(t.ink_3, t.surface) >= 4.5,
+            "ink_3 on surface contrast too low for {theme:?}"
+        );
+        assert!(
+            contrast_ratio(t.accent_ink, t.accent) >= 4.5,
+            "accent_ink on accent contrast too low for {theme:?}"
+        );
+        assert!(
+            contrast_ratio(t.mint_fg, t.mint_bg) >= 4.5,
+            "mint badge contrast too low for {theme:?}"
+        );
+        assert!(
+            contrast_ratio(t.warn_fg, t.warn_bg) >= 4.5,
+            "warn badge contrast too low for {theme:?}"
+        );
+        assert!(
+            contrast_ratio(t.danger_fg, t.danger_bg) >= 4.5,
+            "danger badge contrast too low for {theme:?}"
+        );
+        assert!(
+            contrast_ratio(t.info_fg, t.info_bg) >= 4.5,
+            "info badge contrast too low for {theme:?}"
+        );
+    }
+
+    assert_eq!(anim_time(0.25, true), 0.0);
+    assert_eq!(anim_time(0.25, false), 0.25);
+
+    assert_eq!(avatar_initials("Ustaz Mahmud"), "UM");
+    assert_eq!(avatar_initials("Grup Wali Kelas 4A"), "GW");
+    assert_eq!(avatar_initials("Fatimah"), "F");
+    assert_eq!(
+        avatar_color_for("Ustaz Mahmud"),
+        avatar_color_for("ustaz mahmud")
+    );
+
+    assert_eq!(file_type_tag("resit.PDF").0, "PDF");
+    assert_eq!(file_type_tag("photo.jpeg").0, "JPG");
+    assert_eq!(file_type_tag("scan.png").0, "PNG");
+}
+
+#[test]
+fn reduced_motion_config_persists_and_headless_ui_renders_with_reduced_motion() {
+    let dir = tempdir().unwrap();
+    let cfg_path = dir.path().join("reduced_motion_config.json");
+    let hist_path = dir.path().join("undo.json");
+
+    let cfg = AppConfig {
+        theme: ThemeMode::Dark,
+        reduced_motion: true,
+        ..Default::default()
+    };
+    cfg.save_to(&cfg_path).unwrap();
+    let reloaded = AppConfig::load_from(&cfg_path);
+    assert!(reloaded.reduced_motion);
+    assert_eq!(reloaded.theme, ThemeMode::Dark);
+
+    let mut app = ResitRapihApp::new_for_test(reloaded, cfg_path, hist_path);
+    let ctx = egui::Context::default();
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1240.0, 760.0),
+        )),
+        ..Default::default()
+    };
+
+    app.push_test_item(
+        PathBuf::from("/tmp/resit_yuran.pdf"),
+        ParsedReceipt {
+            date: "2026-11-27".to_string(),
+            date_from_file_mtime: false,
+            vendor: "MadrasahAlHikmah".to_string(),
+            amount: "RM150".to_string(),
+            currency: "RM".to_string(),
+            invoice: "MAH-88".to_string(),
+            category: "Yuran Siswa".to_string(),
+            is_student_fee: true,
+            student_name: "Ahmad Fauzi".to_string(),
+        },
+        "RESIT YURAN PENGAJIAN\nNama Murid: Ahmad Fauzi\nRM 150".to_string(),
+    );
+    app.selected_item_id = Some(app.items[0].id);
+
+    // Pump multiple frames across empty/loaded/settings/waha states
+    for _ in 0..3 {
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+    }
+    app.settings_open = true;
+    app.settings_tab = SettingsTab::OcrAndAi;
+    for _ in 0..2 {
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+    }
+    app.settings_tab = SettingsTab::WahaAndTeachers;
+    for _ in 0..2 {
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+    }
+    app.settings_open = false;
+    let id = app.items[0].id;
+    app.open_waha_send_modal_for_items(&[id]);
+    for _ in 0..2 {
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+    }
 }

@@ -1,5 +1,6 @@
 pub mod config;
 pub mod extractor;
+pub mod lucian_ui;
 pub mod parser;
 pub mod platform;
 pub mod renamer;

@@ -2,6 +2,13 @@ use crate::config::{
     AiProvider, AppConfig, OcrMode, TeacherContact, ThemeMode, DEFAULT_WAHA_CAPTION_TEMPLATE,
 };
 use crate::extractor::{extract_document, ExtractionOutcome, ExtractionSource, ThumbnailData};
+use crate::lucian_ui::{
+    install_fonts, mono, mono_font, paint_avatar, paint_brand_mark, paint_dashed_rounded_rect,
+    paint_hairline, paint_icon, paint_mini_doc_badge, paint_progress_ring, regular, regular_font,
+    ux_checkbox, ux_day_night_switch, ux_file_type_badge, ux_floating_toast, ux_icon_button,
+    ux_kbd_badge, ux_kv_tile, ux_modal, ux_radio, ux_segmented_tabs, ux_status_pill, ux_switch,
+    ux_teacher_picker, SegTab, ToastKind, ToastState, UxButton, UxIcon, UxModalConfig, UxTokens,
+};
 use crate::parser::{match_teacher_index, ParsedReceipt};
 use crate::platform;
 use crate::renamer::{
@@ -12,7 +19,10 @@ use crate::waha::{
     normalize_wa_chat_id, render_waha_caption, send_receipt_via_waha, test_waha_connection,
 };
 use crate::watcher::{is_supported_receipt_file, FolderWatcher, RecentRenames};
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Order, Pos2, Rect, Sense,
+    Stroke, StrokeKind, Vec2,
+};
 use egui_extras::{Column, TableBuilder};
 use std::collections::HashSet;
 use std::fs;
@@ -95,11 +105,24 @@ pub enum StatusFilter {
     Done,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BannerKind {
-    Info,
-    Success,
-    Error,
+impl StatusFilter {
+    fn to_index(self) -> usize {
+        match self {
+            StatusFilter::All => 0,
+            StatusFilter::Ready => 1,
+            StatusFilter::NeedsReview => 2,
+            StatusFilter::Done => 3,
+        }
+    }
+
+    fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => StatusFilter::Ready,
+            2 => StatusFilter::NeedsReview,
+            3 => StatusFilter::Done,
+            _ => StatusFilter::All,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -151,6 +174,8 @@ pub struct WahaSendModalState {
     pub sending_total: usize,
     pub sending_label: String,
     pub summary_msg: Option<(bool, String)>,
+    open_picker_id: Option<Id>,
+    picker_search: String,
 }
 
 pub struct QueueItem {
@@ -207,72 +232,6 @@ struct ScanProgress {
     current_name: String,
 }
 
-#[derive(Clone, Copy)]
-struct Palette {
-    canvas: Color32,
-    surface: Color32,
-    subtle: Color32,
-    border: Color32,
-    ink: Color32,
-    muted: Color32,
-    accent: Color32,
-    accent_hover: Color32,
-    accent_fg: Color32,
-    ready_fg: Color32,
-    ready_bg: Color32,
-    review_fg: Color32,
-    review_bg: Color32,
-    done_fg: Color32,
-    done_bg: Color32,
-    err_fg: Color32,
-    err_bg: Color32,
-}
-
-impl Palette {
-    fn for_theme(theme: ThemeMode) -> Self {
-        match theme {
-            ThemeMode::Light => Self {
-                canvas: Color32::from_rgb(0xF6, 0xF4, 0xEF),
-                surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                subtle: Color32::from_rgb(0xEF, 0xEC, 0xE4),
-                border: Color32::from_rgb(0xDD, 0xD7, 0xCA),
-                ink: Color32::from_rgb(0x1C, 0x1B, 0x18),
-                muted: Color32::from_rgb(0x57, 0x53, 0x4A),
-                accent: Color32::from_rgb(0x16, 0x65, 0x34),
-                accent_hover: Color32::from_rgb(0x14, 0x53, 0x2D),
-                accent_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                ready_fg: Color32::from_rgb(0x16, 0x65, 0x34),
-                ready_bg: Color32::from_rgb(0xDC, 0xFC, 0xE7),
-                review_fg: Color32::from_rgb(0x9A, 0x34, 0x12),
-                review_bg: Color32::from_rgb(0xFF, 0xED, 0xD5),
-                done_fg: Color32::from_rgb(0x1E, 0x40, 0xAF),
-                done_bg: Color32::from_rgb(0xDB, 0xEA, 0xFE),
-                err_fg: Color32::from_rgb(0x99, 0x1B, 0x1B),
-                err_bg: Color32::from_rgb(0xFE, 0xE2, 0xE2),
-            },
-            ThemeMode::Dark => Self {
-                canvas: Color32::from_rgb(0x14, 0x16, 0x15),
-                surface: Color32::from_rgb(0x1D, 0x20, 0x1F),
-                subtle: Color32::from_rgb(0x25, 0x29, 0x28),
-                border: Color32::from_rgb(0x31, 0x37, 0x35),
-                ink: Color32::from_rgb(0xF2, 0xF0, 0xEA),
-                muted: Color32::from_rgb(0xA8, 0xA4, 0x9A),
-                accent: Color32::from_rgb(0x22, 0xC5, 0x5E),
-                accent_hover: Color32::from_rgb(0x4A, 0xDE, 0x80),
-                accent_fg: Color32::from_rgb(0x09, 0x1E, 0x11),
-                ready_fg: Color32::from_rgb(0x86, 0xEF, 0xAC),
-                ready_bg: Color32::from_rgb(0x14, 0x33, 0x22),
-                review_fg: Color32::from_rgb(0xFD, 0xBA, 0x74),
-                review_bg: Color32::from_rgb(0x3B, 0x21, 0x10),
-                done_fg: Color32::from_rgb(0x93, 0xC5, 0xFD),
-                done_bg: Color32::from_rgb(0x17, 0x27, 0x47),
-                err_fg: Color32::from_rgb(0xFC, 0xA5, 0xA5),
-                err_bg: Color32::from_rgb(0x3F, 0x15, 0x17),
-            },
-        }
-    }
-}
-
 pub struct ResitRapihApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
@@ -306,7 +265,8 @@ pub struct ResitRapihApp {
     watch_rx: Receiver<PathBuf>,
     recent_renames: RecentRenames,
     undo_last_count: usize,
-    banner: Option<(BannerKind, String)>,
+    toast: Option<ToastState>,
+    fonts_installed: bool,
     theme_applied: Option<ThemeMode>,
 }
 
@@ -316,6 +276,7 @@ impl ResitRapihApp {
         let config_path = AppConfig::config_path();
         let history_path = AppConfig::undo_history_path();
         let mut app = Self::build(config, config_path, history_path);
+        app.ensure_fonts(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
         app
     }
@@ -364,9 +325,26 @@ impl ResitRapihApp {
             watch_rx,
             recent_renames: RecentRenames::new(),
             undo_last_count,
-            banner: None,
+            toast: None,
+            fonts_installed: false,
             theme_applied: None,
         }
+    }
+
+    fn ensure_fonts(&mut self, ctx: &egui::Context) {
+        if self.fonts_installed {
+            return;
+        }
+        install_fonts(ctx);
+        self.fonts_installed = true;
+    }
+
+    fn push_toast(&mut self, kind: ToastKind, message: impl Into<String>, can_undo: bool) {
+        self.toast = Some(ToastState {
+            kind,
+            message: message.into(),
+            can_undo,
+        });
     }
 
     pub fn push_test_item(&mut self, path: PathBuf, parsed: ParsedReceipt, raw_text: String) {
@@ -442,12 +420,14 @@ impl ResitRapihApp {
             sending_total: 0,
             sending_label: String::new(),
             summary_msg: None,
+            open_picker_id: None,
+            picker_search: String::new(),
         };
     }
 
     fn save_config(&mut self) {
         if let Err(e) = self.config.save_to(&self.config_path) {
-            self.banner = Some((BannerKind::Error, e));
+            self.push_toast(ToastKind::Error, e, false);
         }
     }
 
@@ -455,51 +435,64 @@ impl ResitRapihApp {
         if self.theme_applied == Some(self.config.theme) {
             return;
         }
-        let p = Palette::for_theme(self.config.theme);
+        let t = UxTokens::for_ctx(ctx, self.config.theme);
+        if !t.has_semibold_font {
+            ctx.request_repaint();
+        }
         let mut visuals = match self.config.theme {
             ThemeMode::Light => egui::Visuals::light(),
             ThemeMode::Dark => egui::Visuals::dark(),
         };
 
-        visuals.window_fill = p.surface;
-        visuals.panel_fill = p.canvas;
-        visuals.faint_bg_color = p.subtle;
-        visuals.extreme_bg_color = p.surface;
-        visuals.override_text_color = Some(p.ink);
-        visuals.selection.bg_fill = p.ready_bg;
-        visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
-        visuals.hyperlink_color = p.accent;
+        visuals.window_fill = t.surface;
+        visuals.panel_fill = t.page;
+        visuals.faint_bg_color = t.surface_2;
+        visuals.extreme_bg_color = if t.is_dark { t.surface_2 } else { t.surface };
+        visuals.override_text_color = Some(t.ink);
+        visuals.selection.bg_fill = t.accent_soft;
+        visuals.selection.stroke = Stroke::new(1.0_f32, t.accent);
+        visuals.hyperlink_color = t.accent;
+        visuals.window_corner_radius = CornerRadius::same(14);
+        visuals.menu_corner_radius = CornerRadius::same(12);
+        visuals.window_stroke = Stroke::new(1.0_f32, t.line_2);
 
-        visuals.widgets.noninteractive.bg_fill = p.surface;
-        visuals.widgets.noninteractive.weak_bg_fill = p.subtle;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.ink);
-        visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+        visuals.widgets.noninteractive.bg_fill = t.surface;
+        visuals.widgets.noninteractive.weak_bg_fill = t.surface_2;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, t.line);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, t.ink);
+        visuals.widgets.noninteractive.corner_radius = CornerRadius::same(9);
 
-        visuals.widgets.inactive.bg_fill = p.surface;
-        visuals.widgets.inactive.weak_bg_fill = p.subtle;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.ink);
-        visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+        visuals.widgets.inactive.bg_fill = if t.is_dark { t.surface_2 } else { t.surface };
+        visuals.widgets.inactive.weak_bg_fill = t.surface_2;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, t.line_2);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, t.ink);
+        visuals.widgets.inactive.corner_radius = CornerRadius::same(9);
 
-        visuals.widgets.hovered.bg_fill = p.subtle;
-        visuals.widgets.hovered.weak_bg_fill = p.subtle;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.ink);
-        visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+        visuals.widgets.hovered.bg_fill = t.surface_2;
+        visuals.widgets.hovered.weak_bg_fill = t.surface_3;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, t.accent);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, t.ink);
+        visuals.widgets.hovered.corner_radius = CornerRadius::same(9);
 
-        visuals.widgets.active.bg_fill = p.accent;
-        visuals.widgets.active.weak_bg_fill = p.accent;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent_hover);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.accent_fg);
-        visuals.widgets.active.corner_radius = CornerRadius::same(6);
+        visuals.widgets.active.bg_fill = t.accent;
+        visuals.widgets.active.weak_bg_fill = t.accent;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, t.accent_hover);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, t.accent_ink);
+        visuals.widgets.active.corner_radius = CornerRadius::same(9);
+
+        visuals.widgets.open.bg_fill = t.surface_2;
+        visuals.widgets.open.weak_bg_fill = t.surface_2;
+        visuals.widgets.open.bg_stroke = Stroke::new(1.2_f32, t.accent);
+        visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, t.ink);
+        visuals.widgets.open.corner_radius = CornerRadius::same(9);
 
         ctx.set_visuals(visuals);
 
         let mut style = (*ctx.style()).clone();
         style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        style.spacing.button_padding = Vec2::new(10.0, 5.0);
+        style.spacing.button_padding = Vec2::new(10.0, 6.0);
         style.spacing.indent = 14.0;
+        style.spacing.interact_size.y = 26.0;
         ctx.set_style(style);
 
         self.theme_applied = Some(self.config.theme);
@@ -517,10 +510,11 @@ impl ResitRapihApp {
                 }
             }
             Err(e) => {
-                self.banner = Some((
-                    BannerKind::Error,
+                self.push_toast(
+                    ToastKind::Error,
                     format!("Gagal membaca folder {}: {e}", dir.display()),
-                ));
+                    false,
+                );
                 return;
             }
         }
@@ -537,14 +531,15 @@ impl ResitRapihApp {
         self.selected_item_id = None;
 
         if files.is_empty() {
-            self.banner = Some((
-                BannerKind::Info,
-                "Tidak ada file PDF, JPG, atau PNG di folder ini.".to_string(),
-            ));
+            self.push_toast(
+                ToastKind::Info,
+                "Tidak ada file PDF, JPG, atau PNG di folder ini.",
+                false,
+            );
             return;
         }
 
-        self.banner = None;
+        self.toast = None;
         self.spawn_scan_worker(files, false, ctx);
     }
 
@@ -578,11 +573,11 @@ impl ResitRapihApp {
 
         if to_scan.is_empty() {
             if !from_watch {
-                self.banner = Some((
-                    BannerKind::Info,
-                    "Tidak ada file baru berformat PDF, JPG, atau PNG untuk ditambahkan."
-                        .to_string(),
-                ));
+                self.push_toast(
+                    ToastKind::Info,
+                    "Tidak ada file baru berformat PDF, JPG, atau PNG untuk ditambahkan.",
+                    false,
+                );
             }
             return;
         }
@@ -636,7 +631,6 @@ impl ResitRapihApp {
     }
 
     fn poll_background_events(&mut self, ctx: &egui::Context) {
-        // 1. Watcher events
         let mut watched_paths = Vec::new();
         while let Ok(path) = self.watch_rx.try_recv() {
             watched_paths.push(path);
@@ -645,7 +639,6 @@ impl ResitRapihApp {
             self.add_files(watched_paths, true, ctx);
         }
 
-        // 2. Worker scan events
         let mut changed = false;
         let mut auto_rename_ids = Vec::new();
 
@@ -721,7 +714,6 @@ impl ResitRapihApp {
                         auto_rename_ids.push(id);
                     }
 
-                    // Replace existing item with same path if present
                     if let Some(pos) = self.items.iter().position(|i| i.path == item.path) {
                         self.items[pos] = item;
                     } else {
@@ -753,7 +745,6 @@ impl ResitRapihApp {
             }
         }
 
-        // 3. WAHA background results
         while let Ok(msg) = self.waha_rx.try_recv() {
             match msg {
                 WahaMsg::TestResult(res) => {
@@ -815,7 +806,7 @@ impl ResitRapihApp {
                     if fail_n == 0 && sent_n > 0 {
                         let msg = format!("Berhasil mengirim {sent_n} resit ke Guru via WAHA.");
                         self.waha_modal.summary_msg = Some((true, msg.clone()));
-                        self.banner = Some((BannerKind::Success, msg));
+                        self.push_toast(ToastKind::Success, msg, false);
                     } else if fail_n > 0 {
                         let first_err = self
                             .waha_modal
@@ -829,7 +820,7 @@ impl ResitRapihApp {
                         let msg =
                             format!("Terkirim {sent_n} resit, gagal {fail_n} resit: {first_err}");
                         self.waha_modal.summary_msg = Some((false, msg.clone()));
-                        self.banner = Some((BannerKind::Error, msg));
+                        self.push_toast(ToastKind::Error, msg, false);
                     }
                 }
             }
@@ -918,10 +909,11 @@ impl ResitRapihApp {
             .collect();
 
         if indices.is_empty() {
-            self.banner = Some((
-                BannerKind::Info,
-                "Tidak ada file terpilih yang siap di-rename.".to_string(),
-            ));
+            self.push_toast(
+                ToastKind::Info,
+                "Tidak ada file terpilih yang siap di-rename.",
+                false,
+            );
             return;
         }
 
@@ -989,19 +981,21 @@ impl ResitRapihApp {
         }
 
         if err_msgs.is_empty() {
-            self.banner = Some((
-                BannerKind::Success,
-                format!("Berhasil me-rename {ok_count} file. Tekan Ctrl+Z jika ingin membatalkan."),
-            ));
+            self.push_toast(
+                ToastKind::Success,
+                format!("Berhasil me-rename {ok_count} file."),
+                self.undo_last_count > 0,
+            );
         } else {
-            self.banner = Some((
-                BannerKind::Error,
+            self.push_toast(
+                ToastKind::Error,
                 format!(
                     "Berhasil {ok_count} file, gagal {} file: {}",
                     err_msgs.len(),
                     err_msgs.first().cloned().unwrap_or_default()
                 ),
-            ));
+                self.undo_last_count > 0,
+            );
         }
 
         if !renamed_student_fee_ids.is_empty() && self.config.waha.auto_prompt_after_rename {
@@ -1037,60 +1031,66 @@ impl ResitRapihApp {
                 self.recompute_targets();
 
                 if report.errors.is_empty() {
-                    self.banner = Some((
-                        BannerKind::Success,
+                    self.push_toast(
+                        ToastKind::Success,
                         format!(
                             "Undo berhasil: {} file dikembalikan ke nama awal.",
                             report.restored.len()
                         ),
-                    ));
+                        false,
+                    );
                 } else {
-                    self.banner = Some((
-                        BannerKind::Error,
+                    self.push_toast(
+                        ToastKind::Error,
                         format!(
                             "Dikembalikan {} file, {} kendala: {}",
                             report.restored.len(),
                             report.errors.len(),
                             report.errors.first().cloned().unwrap_or_default()
                         ),
-                    ));
+                        false,
+                    );
                 }
             }
             Err(e) => {
-                self.banner = Some((BannerKind::Info, e));
+                self.push_toast(ToastKind::Info, e, false);
             }
         }
     }
 
-    fn toggle_watcher(&mut self) {
-        if self.watch_enabled {
+    fn set_watcher_enabled(&mut self, enable: bool) {
+        if !enable {
             self.watch_enabled = false;
             self.watcher = None;
-            self.banner = Some((BannerKind::Info, "Auto-Watch dimatikan.".to_string()));
-        } else {
-            let Some(dir) = self.active_folder.clone() else {
-                self.banner = Some((
-                    BannerKind::Info,
-                    "Pilih folder terlebih dahulu untuk mengaktifkan Auto-Watch.".to_string(),
-                ));
-                return;
-            };
-            match FolderWatcher::start(
-                dir.clone(),
-                self.watch_tx.clone(),
-                self.recent_renames.clone(),
-            ) {
-                Ok(w) => {
-                    self.watcher = Some(w);
-                    self.watch_enabled = true;
-                    self.banner = Some((
-                        BannerKind::Success,
-                        format!("Auto-Watch aktif memantau {}", dir.display()),
-                    ));
-                }
-                Err(e) => {
-                    self.banner = Some((BannerKind::Error, e));
-                }
+            self.push_toast(ToastKind::Info, "Auto-Watch dimatikan.", false);
+            return;
+        }
+        let Some(dir) = self.active_folder.clone() else {
+            self.watch_enabled = false;
+            self.push_toast(
+                ToastKind::Info,
+                "Pilih folder terlebih dahulu untuk mengaktifkan Auto-Watch.",
+                false,
+            );
+            return;
+        };
+        match FolderWatcher::start(
+            dir.clone(),
+            self.watch_tx.clone(),
+            self.recent_renames.clone(),
+        ) {
+            Ok(w) => {
+                self.watcher = Some(w);
+                self.watch_enabled = true;
+                self.push_toast(
+                    ToastKind::Success,
+                    format!("Auto-Watch aktif memantau {}", dir.display()),
+                    false,
+                );
+            }
+            Err(e) => {
+                self.watch_enabled = false;
+                self.push_toast(ToastKind::Error, e, false);
             }
         }
     }
@@ -1102,7 +1102,7 @@ impl ResitRapihApp {
                 Ok(w) => self.watcher = Some(w),
                 Err(e) => {
                     self.watch_enabled = false;
-                    self.banner = Some((BannerKind::Error, e));
+                    self.push_toast(ToastKind::Error, e, false);
                 }
             }
         }
@@ -1144,118 +1144,165 @@ impl ResitRapihApp {
     }
 
     pub fn render_ui(&mut self, ctx: &egui::Context) {
+        self.ensure_fonts(ctx);
         self.apply_theme(ctx);
         self.poll_background_events(ctx);
         self.handle_shortcuts_and_drop(ctx);
 
-        let p = Palette::for_theme(self.config.theme);
+        let t = UxTokens::for_ctx(ctx, self.config.theme);
+        if !t.has_semibold_font {
+            ctx.request_repaint();
+        }
+        let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
-        // Top Bar + Template/Filter Strip
+        // 1. Top Command Bar
         egui::TopBottomPanel::top("top_panel")
             .frame(
                 egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(14, 10)),
+                    .fill(t.surface)
+                    .stroke(Stroke::new(1.0_f32, t.line))
+                    .inner_margin(Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
-                self.render_top_bar(ui, ctx, p);
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
-                self.render_template_and_filter_bar(ui, p);
+                self.render_top_bar(ui, ctx, &t);
             });
 
-        // Bottom Action Bar
+        // 2. Template & Filter Floating Card Strip (full width so template chips stay clean)
+        egui::TopBottomPanel::top("workspace_controls_panel")
+            .frame(egui::Frame::new().fill(t.page).inner_margin(Margin {
+                left: 14,
+                right: 14,
+                top: 12,
+                bottom: 0,
+            }))
+            .show(ctx, |ui| {
+                self.render_template_and_filter_card(ui, &t);
+            });
+
+        // 3. Bottom Action Bar
         egui::TopBottomPanel::bottom("bottom_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(14, 10)),
+                    .fill(t.surface)
+                    .stroke(Stroke::new(1.0_f32, t.line))
+                    .inner_margin(Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
-                self.render_bottom_bar(ui, p);
+                self.render_bottom_bar(ui, &t);
             });
 
-        // Right Inspector Drawer (when an item is selected)
+        // 4. Right Inspector Drawer (#273)
         if let Some(sel_id) = self.selected_item_id {
             if self.items.iter().any(|i| i.id == sel_id) {
                 egui::SidePanel::right("inspector_panel")
                     .resizable(true)
-                    .default_width(305.0)
-                    .min_width(275.0)
+                    .default_width(320.0)
+                    .min_width(300.0)
                     .max_width(440.0)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(p.surface)
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .inner_margin(Margin::same(14)),
-                    )
+                    .frame(egui::Frame::new().fill(t.page).inner_margin(Margin {
+                        left: 0,
+                        right: 14,
+                        top: 12,
+                        bottom: 12,
+                    }))
                     .show(ctx, |ui| {
-                        self.render_inspector(ui, ctx, sel_id, p);
+                        egui::Frame::new()
+                            .fill(t.surface)
+                            .stroke(Stroke::new(1.0_f32, t.line))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                ui.set_min_height(ui.available_height());
+                                self.render_inspector(ui, ctx, sel_id, &t);
+                            });
                     });
             } else {
                 self.selected_item_id = None;
             }
         }
 
-        // Main Center Workspace
+        // 5. Main Center Workspace
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(p.canvas)
-                    .inner_margin(Margin::same(14)),
-            )
+            .frame(egui::Frame::new().fill(t.page).inner_margin(Margin {
+                left: 14,
+                right: 14,
+                top: 12,
+                bottom: 12,
+            }))
             .show(ctx, |ui| {
-                self.render_banners_and_progress(ui, p);
+                self.render_scan_progress_card(ui, &t);
                 if self.items.is_empty() && self.scan_progress.is_none() {
-                    self.render_empty_state(ui, ctx, p);
+                    self.render_empty_state(ui, ctx, &t, hovering_files);
                 } else {
-                    self.render_queue_table(ui, p);
+                    self.render_queue_table(ui, &t);
                 }
             });
 
-        // Settings Modal
+        // 6. Floating Toast Notification (#435) when no modal covers it
+        if !self.settings_open && !self.waha_modal.open {
+            if let Some(toast) = self.toast.clone() {
+                let action = ux_floating_toast(ctx, &toast, 66.0, &t);
+                if action.undo {
+                    self.perform_undo();
+                } else if action.dismiss {
+                    self.toast = None;
+                }
+            }
+        }
+
+        // 7. Custom Frameless Settings Modal
         if self.settings_open {
-            self.render_settings_modal(ctx, p);
+            self.render_settings_modal(ctx, &t);
         }
 
-        // Post-Rename / Manual WAHA Send Modal
+        // 8. Custom Frameless WAHA Send Modal
         if self.waha_modal.open {
-            self.render_waha_send_modal(ctx, p);
+            self.render_waha_send_modal(ctx, &t);
         }
 
-        // File Hover Overlay for Drag & Drop
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        if hovering {
+        // 9. Full-window Drag-Hover Overlay (#432)
+        if hovering_files && !self.items.is_empty() {
             let screen = ctx.screen_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::new("drop_overlay"),
+                Order::Foreground,
+                Id::new("drop_overlay"),
             ));
-            painter.rect_filled(screen, 0.0, Color32::from_black_alpha(145));
-            let box_rect = egui::Rect::from_center_size(screen.center(), Vec2::new(420.0, 140.0));
-            painter.rect_filled(box_rect, CornerRadius::same(12), p.surface);
+            painter.rect_filled(screen, 0.0, t.scrim);
+
+            let box_rect = Rect::from_center_size(screen.center(), Vec2::new(450.0, 200.0));
+            painter.rect_filled(box_rect, CornerRadius::same(22), t.surface);
+            painter.rect_filled(box_rect, CornerRadius::same(22), t.accent_soft);
             painter.rect_stroke(
                 box_rect,
-                CornerRadius::same(12),
-                Stroke::new(2.0_f32, p.accent),
-                egui::StrokeKind::Inside,
+                CornerRadius::same(22),
+                Stroke::new(2.0_f32, t.accent),
+                StrokeKind::Inside,
+            );
+
+            let icon_box =
+                Rect::from_center_size(box_rect.center() - Vec2::new(0.0, 38.0), Vec2::splat(52.0));
+            painter.rect_filled(icon_box, CornerRadius::same(15), t.surface);
+            painter.rect_stroke(
+                icon_box,
+                CornerRadius::same(15),
+                Stroke::new(1.2_f32, t.accent),
+                StrokeKind::Inside,
+            );
+            paint_icon(&painter, icon_box.shrink(14.0), UxIcon::Upload, t.accent);
+
+            painter.text(
+                box_rect.center() + Vec2::new(0.0, 14.0),
+                Align2::CENTER_CENTER,
+                "Lepaskan File atau Folder di Sini",
+                t.semibold_font(18.0),
+                t.ink,
             );
             painter.text(
-                box_rect.center() - Vec2::new(0.0, 12.0),
-                egui::Align2::CENTER_CENTER,
-                "Lepaskan file atau folder di sini",
-                egui::FontId::proportional(18.0),
-                p.ink,
-            );
-            painter.text(
-                box_rect.center() + Vec2::new(0.0, 16.0),
-                egui::Align2::CENTER_CENTER,
-                "Mendukung PDF, JPG, JPEG, dan PNG",
-                egui::FontId::proportional(13.0),
-                p.muted,
+                box_rect.center() + Vec2::new(0.0, 42.0),
+                Align2::CENTER_CENTER,
+                "Mendukung PDF (digital & scan), JPG, JPEG, dan PNG",
+                regular_font(12.5),
+                t.ink_2,
             );
         }
     }
@@ -1273,7 +1320,7 @@ impl ResitRapihApp {
         }
 
         let any_text_focused = ctx.memory(|m| m.focused().is_some());
-        let (ctrl_o, ctrl_r, ctrl_z, esc, arrow_down, arrow_up) = ctx.input(|i| {
+        let (ctrl_o, ctrl_r, ctrl_z, esc, arrow_down, arrow_up, key_j, key_k) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(egui::Key::O),
                 i.modifiers.command && i.key_pressed(egui::Key::R),
@@ -1281,11 +1328,15 @@ impl ResitRapihApp {
                 i.key_pressed(egui::Key::Escape),
                 !i.modifiers.any() && i.key_pressed(egui::Key::ArrowDown),
                 !i.modifiers.any() && i.key_pressed(egui::Key::ArrowUp),
+                !i.modifiers.any() && i.key_pressed(egui::Key::J),
+                !i.modifiers.any() && i.key_pressed(egui::Key::K),
             )
         });
 
         if esc {
-            if self.waha_modal.open && !self.waha_modal.sending_in_progress {
+            if self.waha_modal.open && self.waha_modal.open_picker_id.is_some() {
+                self.waha_modal.open_picker_id = None;
+            } else if self.waha_modal.open && !self.waha_modal.sending_in_progress {
                 self.waha_modal.open = false;
             } else if self.settings_open {
                 self.settings_open = false;
@@ -1293,10 +1344,13 @@ impl ResitRapihApp {
                 self.selected_item_id = None;
             }
         }
+
+        let step_next = arrow_down || (self.selected_item_id.is_some() && key_j);
+        let step_prev = arrow_up || (self.selected_item_id.is_some() && key_k);
         if !any_text_focused
             && !self.settings_open
             && !self.waha_modal.open
-            && (arrow_down || arrow_up)
+            && (step_next || step_prev)
         {
             let visible = self.visible_item_indices();
             if !visible.is_empty() {
@@ -1304,7 +1358,7 @@ impl ResitRapihApp {
                     .selected_item_id
                     .and_then(|id| visible.iter().position(|&idx| self.items[idx].id == id));
                 let next_pos = match current_pos {
-                    Some(pos) if arrow_down => (pos + 1).min(visible.len() - 1),
+                    Some(pos) if step_next => (pos + 1).min(visible.len() - 1),
                     Some(pos) => pos.saturating_sub(1),
                     None => 0,
                 };
@@ -1324,84 +1378,95 @@ impl ResitRapihApp {
         }
     }
 
-    fn render_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
-        let cur_theme = self.config.theme;
+    fn render_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &UxTokens) {
         let folder_clone = self.active_folder.clone();
-        let mut toggle_theme = false;
+        let waha_configured = !self.config.waha.base_url.trim().is_empty();
+        let rm = self.config.reduced_motion;
+        let mut is_dark = self.config.theme == ThemeMode::Dark;
+        let mut theme_toggled = false;
         let mut open_settings_tab: Option<SettingsTab> = None;
+        let mut pick_folder_clicked = false;
+        let mut add_files_clicked = false;
+        let mut rescan_clicked = false;
+        let mut watch_next: Option<bool> = None;
 
         egui::Sides::new().show(
             ui,
             |ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::hover());
-                paint_brand_icon(ui.painter(), rect, p);
+                ui.spacing_mut().item_spacing.x = 6.0;
 
-                ui.label(RichText::new("ResitRapih").strong().size(17.0).color(p.ink));
+                // Brand Mark + Title
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                paint_brand_mark(ui.painter(), rect, t);
+                ui.label(t.semibold("ResitRapih", 17.0, t.ink));
 
-                ui.separator();
+                // Clickable Active Folder Pill (compact folder name; full path on hover)
+                if let Some(folder) = &folder_clone {
+                    let display = folder_badge_name(folder, 16);
+                    let pill_resp = UxButton::secondary(&display)
+                        .icon(UxIcon::Folder)
+                        .min_size(Vec2::new(0.0, 28.0))
+                        .corner_radius(8)
+                        .show(ui, t)
+                        .on_hover_text(format!(
+                            "Folder aktif: {}\nKlik untuk ganti folder",
+                            folder.display()
+                        ));
+                    if pill_resp.clicked() {
+                        pick_folder_clicked = true;
+                    }
+                }
 
-                if ui
-                    .button(RichText::new("Pilih Folder").color(p.ink))
+                // Vertical divider
+                let (div_r, _) = ui.allocate_exact_size(Vec2::new(4.0, 20.0), Sense::hover());
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(div_r.center().x, div_r.top()),
+                        Pos2::new(div_r.center().x, div_r.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, t.line),
+                );
+
+                if UxButton::secondary("Pilih Folder")
+                    .icon(UxIcon::Folder)
+                    .show(ui, t)
                     .on_hover_text("Buka folder struk dan tagihan (Ctrl+O)")
                     .clicked()
                 {
-                    if let Some(dir) = platform::pick_folder(self.active_folder.as_deref()) {
-                        self.scan_folder(dir, ctx);
-                    }
+                    pick_folder_clicked = true;
                 }
 
-                if ui
-                    .button(RichText::new("Tambah File").color(p.ink))
+                if UxButton::secondary("Tambah File")
+                    .icon(UxIcon::FilePlus)
+                    .show(ui, t)
                     .on_hover_text("Tambahkan satu atau beberapa file PDF, JPG, PNG")
                     .clicked()
                 {
-                    let picked = platform::pick_files(self.active_folder.as_deref());
-                    if !picked.is_empty() {
-                        self.add_files(picked, false, ctx);
-                    }
+                    add_files_clicked = true;
                 }
 
-                if ui
-                    .add_enabled(
-                        self.active_folder.is_some() && self.scan_progress.is_none(),
-                        egui::Button::new(RichText::new("Pindai Ulang").color(p.ink)),
-                    )
+                if UxButton::secondary("Pindai Ulang")
+                    .icon(UxIcon::Refresh)
+                    .enabled(self.active_folder.is_some() && self.scan_progress.is_none())
+                    .show(ui, t)
                     .on_hover_text("Pindai ulang semua file di folder aktif")
                     .clicked()
                 {
-                    if let Some(dir) = self.active_folder.clone() {
-                        self.scan_folder(dir, ctx);
-                    }
+                    rescan_clicked = true;
                 }
 
-                let watch_label = if self.watch_enabled {
-                    "Auto-Watch: Aktif"
-                } else {
-                    "Auto-Watch: Mati"
-                };
-                let watch_btn =
-                    egui::Button::new(RichText::new(watch_label).color(if self.watch_enabled {
-                        p.accent_fg
-                    } else {
-                        p.ink
-                    }))
-                    .fill(if self.watch_enabled {
-                        p.accent
-                    } else {
-                        p.subtle
-                    });
-                if ui
-                    .add(watch_btn)
+                ui.add_space(2.0);
+                let mut watch_val = self.watch_enabled;
+                if ux_switch(ui, &mut watch_val, "Auto-Watch", true, t, rm)
                     .on_hover_text("Pantau folder otomatis saat ada file baru masuk")
-                    .clicked()
+                    .changed()
                 {
-                    self.toggle_watcher();
+                    watch_next = Some(watch_val);
                 }
 
                 if self.watch_enabled {
                     let mut auto_ren = self.config.auto_rename_on_watch;
-                    if ui
-                        .checkbox(&mut auto_ren, "Langsung rename")
+                    if ux_switch(ui, &mut auto_ren, "Langsung rename", true, t, rm)
                         .on_hover_text(
                             "Langsung rename file baru jika tanggal, vendor, dan total lengkap",
                         )
@@ -1413,51 +1478,62 @@ impl ResitRapihApp {
                 }
             },
             |ui| {
-                if let Some(folder) = &folder_clone {
-                    let display = shorten_path(folder, 24);
-                    egui::Frame::new()
-                        .fill(p.subtle)
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(display).size(11.5).color(p.muted))
-                                .on_hover_text(folder.display().to_string());
-                        });
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                // Right-to-left layout in egui::Sides right closure -> render rightmost first?
+                // Note: egui::Sides right closure uses right_to_left layout!
+                if ux_day_night_switch(ui, &mut is_dark, t, rm).changed() {
+                    theme_toggled = true;
                 }
 
-                if ui
-                    .button(RichText::new("WAHA & Guru").color(p.ink))
-                    .on_hover_text("Atur koneksi WhatsApp WAHA dan daftar kontak Guru")
-                    .clicked()
-                {
-                    open_settings_tab = Some(SettingsTab::WahaAndTeachers);
-                }
-
-                if ui
-                    .button(RichText::new("Pengaturan").color(p.ink))
+                if UxButton::secondary("Pengaturan")
+                    .icon(UxIcon::Sliders)
+                    .show(ui, t)
                     .on_hover_text("Pengaturan OCR, AI Vision, WAHA, dan Daftar Guru")
                     .clicked()
                 {
                     open_settings_tab = Some(SettingsTab::OcrAndAi);
                 }
 
-                let theme_btn_text = match cur_theme {
-                    ThemeMode::Light => "Mode Gelap",
-                    ThemeMode::Dark => "Mode Terang",
-                };
-                if ui
-                    .button(RichText::new(theme_btn_text).color(p.ink))
-                    .on_hover_text("Ganti tema Kertas Struk / Meja Malam")
+                let mut waha_btn = UxButton::secondary("WAHA & Guru").icon(UxIcon::Send);
+                if waha_configured {
+                    waha_btn = waha_btn.dot(t.mint_dot);
+                }
+                if waha_btn
+                    .show(ui, t)
+                    .on_hover_text("Atur koneksi WhatsApp WAHA dan daftar kontak Guru")
                     .clicked()
                 {
-                    toggle_theme = true;
+                    open_settings_tab = Some(SettingsTab::WahaAndTeachers);
                 }
             },
         );
 
-        if toggle_theme {
-            self.config.theme = self.config.theme.toggle();
+        if pick_folder_clicked {
+            if let Some(dir) = platform::pick_folder(self.active_folder.as_deref()) {
+                self.scan_folder(dir, ctx);
+            }
+        }
+        if add_files_clicked {
+            let picked = platform::pick_files(self.active_folder.as_deref());
+            if !picked.is_empty() {
+                self.add_files(picked, false, ctx);
+            }
+        }
+        if rescan_clicked {
+            if let Some(dir) = self.active_folder.clone() {
+                self.scan_folder(dir, ctx);
+            }
+        }
+        if let Some(next_watch) = watch_next {
+            self.set_watcher_enabled(next_watch);
+        }
+        if theme_toggled {
+            self.config.theme = if is_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
             self.save_config();
             self.apply_theme(ctx);
         }
@@ -1467,246 +1543,409 @@ impl ResitRapihApp {
         }
     }
 
-    fn render_template_and_filter_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
+    fn render_template_and_filter_card(&mut self, ui: &mut egui::Ui, t: &UxTokens) {
         let mut template_changed = false;
+        let rm = self.config.reduced_motion;
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Template:")
-                    .strong()
-                    .size(12.5)
-                    .color(p.muted),
-            );
+        egui::Frame::new()
+            .fill(t.surface)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                // Top Row: Template Editor + Preset + Token Chips + Live Example Badge
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(t.semibold("Template:", 12.5, t.ink_2));
 
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.config.template)
-                    .desired_width(162.0)
-                    .hint_text("{date}_{vendor}_{amount}"),
-            );
-            if resp.changed() {
-                template_changed = true;
-            }
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.config.template)
+                            .font(mono_font(12.0))
+                            .desired_width(180.0)
+                            .hint_text("{date}_{vendor}_{amount}"),
+                    );
+                    if resp.changed() {
+                        template_changed = true;
+                    }
 
-            egui::ComboBox::from_id_salt("template_preset_combo")
-                .selected_text("Preset")
-                .width(84.0)
-                .show_ui(ui, |ui| {
-                    for (label, tpl) in TEMPLATE_PRESETS {
-                        if ui
-                            .selectable_label(self.config.template == *tpl, *label)
-                            .clicked()
-                        {
-                            self.config.template = (*tpl).to_string();
+                    egui::ComboBox::from_id_salt("template_preset_combo")
+                        .selected_text(regular("Preset", 12.0, t.ink))
+                        .width(74.0)
+                        .show_ui(ui, |ui| {
+                            for (label, tpl) in TEMPLATE_PRESETS {
+                                if ui
+                                    .selectable_label(self.config.template == *tpl, *label)
+                                    .clicked()
+                                {
+                                    self.config.template = (*tpl).to_string();
+                                    template_changed = true;
+                                }
+                            }
+                        });
+
+                    for token in [
+                        "{date}",
+                        "{vendor}",
+                        "{student}",
+                        "{amount}",
+                        "{category}",
+                        "{invoice}",
+                    ] {
+                        let chip_lbl = format!("+{token}");
+                        let measure =
+                            ui.painter()
+                                .layout_no_wrap(chip_lbl.clone(), mono_font(10.8), t.ink_2);
+                        let chip_size = Vec2::new(measure.size().x + 11.0, 24.0);
+                        let (c_rect, c_resp) = ui.allocate_exact_size(chip_size, Sense::click());
+                        if c_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let bg = if c_resp.hovered() {
+                            t.accent_soft
+                        } else {
+                            t.surface_2
+                        };
+                        let border = if c_resp.hovered() { t.accent } else { t.line };
+                        let fg = if c_resp.hovered() { t.accent } else { t.ink_2 };
+                        let galley = ui.painter().layout_no_wrap(chip_lbl, mono_font(10.8), fg);
+                        ui.painter().rect_filled(c_rect, CornerRadius::same(7), bg);
+                        ui.painter().rect_stroke(
+                            c_rect,
+                            CornerRadius::same(7),
+                            Stroke::new(1.0_f32, border),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().galley(
+                            Pos2::new(
+                                c_rect.center().x - galley.size().x * 0.5,
+                                c_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            fg,
+                        );
+                        if c_resp.clicked() {
+                            if !self.config.template.is_empty()
+                                && !self.config.template.ends_with('_')
+                                && !self.config.template.ends_with('-')
+                            {
+                                self.config.template.push('_');
+                            }
+                            self.config.template.push_str(token);
                             template_changed = true;
                         }
                     }
-                });
 
-            for token in [
-                "{date}",
-                "{vendor}",
-                "{student}",
-                "{amount}",
-                "{category}",
-                "{invoice}",
-            ] {
-                let chip =
-                    egui::Button::new(RichText::new(format!("+{token}")).size(11.5).color(p.ink))
-                        .fill(p.subtle)
-                        .stroke(Stroke::new(1.0_f32, p.border));
-                if ui.add(chip).clicked() {
-                    if !self.config.template.is_empty()
-                        && !self.config.template.ends_with('_')
-                        && !self.config.template.ends_with('-')
-                    {
-                        self.config.template.push('_');
-                    }
-                    self.config.template.push_str(token);
-                    template_changed = true;
-                }
-            }
-
-            let sample = ParsedReceipt {
-                date: "2026-11-27".to_string(),
-                date_from_file_mtime: false,
-                vendor: "Indomaret".to_string(),
-                amount: "Rp125000".to_string(),
-                currency: "Rp".to_string(),
-                invoice: "INV402".to_string(),
-                category: "Belanja".to_string(),
-                is_student_fee: false,
-                student_name: "Ahmad Fauzi".to_string(),
-            };
-            let example_name =
-                render_target_filename(&self.config.template, &sample, Path::new("struk.pdf"));
-            ui.label(
-                RichText::new(format!("Contoh: {example_name}"))
-                    .size(12.0)
-                    .monospace()
-                    .color(p.muted),
-            );
-        });
-
-        if template_changed {
-            self.recompute_targets();
-            self.save_config();
-        }
-
-        ui.add_space(6.0);
-
-        // Filter tabs + Search bar
-        let total_n = self.items.len();
-        let ready_n = self
-            .items
-            .iter()
-            .filter(|i| matches!(i.status, ItemStatus::Ready))
-            .count();
-        let review_n = self
-            .items
-            .iter()
-            .filter(|i| matches!(i.status, ItemStatus::NeedsReview(_) | ItemStatus::Error(_)))
-            .count();
-        let done_n = self.items.iter().filter(|i| i.status.is_done()).count();
-
-        ui.horizontal_wrapped(|ui| {
-            for (filter, label) in [
-                (StatusFilter::All, format!("Semua ({total_n})")),
-                (StatusFilter::Ready, format!("Siap ({ready_n})")),
-                (StatusFilter::NeedsReview, format!("Perlu Cek ({review_n})")),
-                (StatusFilter::Done, format!("Selesai ({done_n})")),
-            ] {
-                let active = self.status_filter == filter;
-                let btn = egui::Button::new(RichText::new(label).size(12.5).color(if active {
-                    p.accent_fg
-                } else {
-                    p.ink
-                }))
-                .fill(if active { p.accent } else { p.subtle });
-                if ui.add(btn).clicked() {
-                    self.status_filter = filter;
-                }
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.search_query.is_empty() && ui.small_button("Bersihkan").clicked() {
-                    self.search_query.clear();
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search_query)
-                        .desired_width(220.0)
-                        .hint_text("Cari nama file, vendor, nominal..."),
-                );
-            });
-        });
-    }
-
-    fn render_banners_and_progress(&mut self, ui: &mut egui::Ui, p: Palette) {
-        if let Some(prog) = &self.scan_progress {
-            let frac = if prog.total == 0 {
-                0.0
-            } else {
-                (prog.done as f32 / prog.total as f32).clamp(0.0, 1.0)
-            };
-            egui::Frame::new()
-                .fill(p.surface)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Memindai {} / {} file: {}",
-                                (prog.done + 1).min(prog.total),
-                                prog.total,
-                                prog.current_name
-                            ))
-                            .size(12.5)
-                            .color(p.ink),
-                        );
-                    });
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::ProgressBar::new(frac)
-                            .fill(p.accent)
-                            .desired_height(6.0),
+                    let sample = ParsedReceipt {
+                        date: "2026-11-27".to_string(),
+                        date_from_file_mtime: false,
+                        vendor: "Indomaret".to_string(),
+                        amount: "Rp125000".to_string(),
+                        currency: "Rp".to_string(),
+                        invoice: "INV402".to_string(),
+                        category: "Belanja".to_string(),
+                        is_student_fee: false,
+                        student_name: "Ahmad Fauzi".to_string(),
+                    };
+                    let example_name = render_target_filename(
+                        &self.config.template,
+                        &sample,
+                        Path::new("struk.pdf"),
                     );
-                });
-            ui.add_space(8.0);
-        }
-
-        let mut dismiss = false;
-        if let Some((kind, msg)) = &self.banner {
-            let (fg, bg) = match kind {
-                BannerKind::Info => (p.done_fg, p.done_bg),
-                BannerKind::Success => (p.ready_fg, p.ready_bg),
-                BannerKind::Error => (p.err_fg, p.err_bg),
-            };
-            egui::Frame::new()
-                .fill(bg)
-                .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.4)))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(msg).size(12.5).color(fg));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Tutup").clicked() {
-                                dismiss = true;
-                            }
-                        });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui::Frame::new()
+                            .fill(t.surface_2)
+                            .stroke(Stroke::new(1.0_f32, t.line))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(9, 4))
+                            .show(ui, |ui| {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.label(regular("Contoh:", 11.0, t.ink_3));
+                                    ui.label(mono(example_name, 11.2, t.accent));
+                                });
+                            });
                     });
                 });
-            ui.add_space(8.0);
-        }
-        if dismiss {
-            self.banner = None;
-        }
+
+                if template_changed {
+                    self.recompute_targets();
+                    self.save_config();
+                }
+
+                ui.add_space(8.0);
+                paint_hairline(ui, t.line);
+                ui.add_space(8.0);
+
+                // Bottom Row: #416 Sliding Pill Segmented Tabs + Search Box
+                let total_n = self.items.len();
+                let ready_n = self
+                    .items
+                    .iter()
+                    .filter(|i| matches!(i.status, ItemStatus::Ready))
+                    .count();
+                let review_n = self
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        matches!(i.status, ItemStatus::NeedsReview(_) | ItemStatus::Error(_))
+                    })
+                    .count();
+                let done_n = self.items.iter().filter(|i| i.status.is_done()).count();
+
+                ui.horizontal(|ui| {
+                    let mut filter_idx = self.status_filter.to_index();
+                    let tabs = [
+                        SegTab {
+                            label: "Semua",
+                            count: Some(total_n),
+                        },
+                        SegTab {
+                            label: "Siap",
+                            count: Some(ready_n),
+                        },
+                        SegTab {
+                            label: "Perlu Cek",
+                            count: Some(review_n),
+                        },
+                        SegTab {
+                            label: "Selesai",
+                            count: Some(done_n),
+                        },
+                    ];
+                    if ux_segmented_tabs(ui, "status_filter_tabs", &tabs, &mut filter_idx, t, rm) {
+                        self.status_filter = StatusFilter::from_index(filter_idx);
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let search_w = 270.0;
+                        egui::Frame::new()
+                            .fill(t.surface_2)
+                            .stroke(Stroke::new(1.0_f32, t.line))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.set_width(search_w);
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    let (ic_r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                    paint_icon(ui.painter(), ic_r, UxIcon::Search, t.ink_3);
+
+                                    let input_w = if self.search_query.is_empty() {
+                                        search_w - 24.0
+                                    } else {
+                                        search_w - 48.0
+                                    };
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.search_query)
+                                            .frame(false)
+                                            .desired_width(input_w)
+                                            .hint_text("Cari file, vendor, siswa, nominal\u{2026}"),
+                                    );
+
+                                    if !self.search_query.is_empty()
+                                        && ux_icon_button(
+                                            ui,
+                                            UxIcon::Close,
+                                            20.0,
+                                            true,
+                                            "Bersihkan pencarian",
+                                            t,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.search_query.clear();
+                                    }
+                                });
+                            });
+                    });
+                });
+            });
     }
 
-    fn render_empty_state(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
+    fn render_scan_progress_card(&self, ui: &mut egui::Ui, t: &UxTokens) {
+        let Some(prog) = &self.scan_progress else {
+            return;
+        };
+        let frac = if prog.total == 0 {
+            0.0
+        } else {
+            (prog.done as f32 / prog.total as f32).clamp(0.0, 1.0)
+        };
+        let pct = (frac * 100.0).round() as u32;
+
+        egui::Frame::new()
+            .fill(t.surface)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    // #432 Circular Progress Ring
+                    let (ring_rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                    paint_progress_ring(
+                        ui.painter(),
+                        ring_rect.center(),
+                        16.0,
+                        frac,
+                        t.line,
+                        t.accent,
+                        3.0,
+                    );
+                    ui.painter().text(
+                        ring_rect.center(),
+                        Align2::CENTER_CENTER,
+                        format!("{pct}%"),
+                        t.semibold_font(9.5),
+                        t.ink,
+                    );
+
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.horizontal(|ui| {
+                            ui.label(t.semibold(
+                                format!(
+                                    "Memindai {} / {} file\u{2026}",
+                                    (prog.done + 1).min(prog.total),
+                                    prog.total
+                                ),
+                                13.0,
+                                t.ink,
+                            ));
+                            ui.label(mono(&prog.current_name, 12.0, t.ink_2));
+                        });
+                        // Determinate bar
+                        let bar_w = ui.available_width().max(120.0);
+                        let (bar_r, _) =
+                            ui.allocate_exact_size(Vec2::new(bar_w, 6.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(bar_r, CornerRadius::same(3), t.surface_3);
+                        let fill_r =
+                            Rect::from_min_size(bar_r.min, Vec2::new((bar_w * frac).max(8.0), 6.0));
+                        ui.painter()
+                            .rect_filled(fill_r, CornerRadius::same(3), t.accent);
+                    });
+                });
+            });
+        ui.add_space(10.0);
+    }
+
+    fn render_empty_state(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        t: &UxTokens,
+        hovering_files: bool,
+    ) {
         let avail = ui.available_size();
         ui.allocate_ui_with_layout(
             avail,
-            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+            Layout::centered_and_justified(egui::Direction::TopDown),
             |ui| {
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.5_f32, p.border))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(36, 32))
+                let card_bg = if hovering_files {
+                    t.accent_soft
+                } else {
+                    t.surface
+                };
+                let frame_resp = egui::Frame::new()
+                    .fill(card_bg)
+                    .corner_radius(CornerRadius::same(22))
+                    .inner_margin(Margin::symmetric(40, 34))
                     .show(ui, |ui| {
-                        ui.set_max_width(520.0);
+                        ui.set_max_width(540.0);
                         ui.vertical_centered(|ui| {
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::new(48.0, 48.0), egui::Sense::hover());
-                            paint_brand_icon(ui.painter(), icon_rect, p);
-                            ui.add_space(12.0);
-                            ui.label(
-                                RichText::new("Seret & Lepas Struk atau Tagihan ke Sini")
-                                    .strong()
-                                    .size(19.0)
-                                    .color(p.ink),
+                            // #432 Elevated 56x56 upload icon badge
+                            let (icon_box, _) =
+                                ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                            let p = ui.painter();
+                            p.rect_filled(
+                                icon_box.translate(Vec2::new(0.0, 4.0)),
+                                CornerRadius::same(16),
+                                t.shadow_soft,
                             );
+                            p.rect_filled(
+                                icon_box,
+                                CornerRadius::same(16),
+                                if t.is_dark { t.surface_2 } else { t.surface },
+                            );
+                            p.rect_stroke(
+                                icon_box,
+                                CornerRadius::same(16),
+                                Stroke::new(
+                                    1.2_f32,
+                                    if hovering_files { t.accent } else { t.line_2 },
+                                ),
+                                StrokeKind::Inside,
+                            );
+                            paint_icon(
+                                p,
+                                icon_box.shrink(15.0),
+                                UxIcon::Upload,
+                                if hovering_files { t.accent } else { t.ink_2 },
+                            );
+
+                            ui.add_space(16.0);
+                            let headline = if hovering_files {
+                                "Lepaskan File untuk Mulai Memindai"
+                            } else {
+                                "Seret & Lepas Struk, Tagihan, atau Resit Yuran"
+                            };
+                            ui.label(t.semibold(
+                                headline,
+                                19.5,
+                                if hovering_files { t.accent } else { t.ink },
+                            ));
+
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(
-                                    "Otomatis mendeteksi tanggal, vendor, dan total dari file PDF (digital maupun hasil scan), JPG, dan PNG.",
-                                )
-                                .size(13.0)
-                                .color(p.muted),
+                            ui.label(regular(
+                                "Otomatis mendeteksi tanggal, vendor, nama siswa, dan total dari file PDF (digital maupun scan), JPG, dan PNG.",
+                                13.0,
+                                t.ink_2,
+                            ));
+
+                            ui.add_space(14.0);
+                            // Symmetrical trio of #432 mini folded-corner document badges
+                            let (docs_rect, _) = ui
+                                .allocate_exact_size(Vec2::new(168.0, 44.0), Sense::hover());
+                            let dc = docs_rect.center();
+                            let dp = ui.painter();
+                            paint_mini_doc_badge(
+                                dp,
+                                dc + Vec2::new(-52.0, 0.0),
+                                "PDF",
+                                Color32::from_rgb(0xE5, 0x48, 0x4D),
+                                t,
                             );
+                            paint_mini_doc_badge(
+                                dp,
+                                dc,
+                                "JPG",
+                                Color32::from_rgb(0x00, 0x90, 0xFF),
+                                t,
+                            );
+                            paint_mini_doc_badge(
+                                dp,
+                                dc + Vec2::new(52.0, 0.0),
+                                "PNG",
+                                Color32::from_rgb(0x8E, 0x4E, 0xC6),
+                                t,
+                            );
+
                             ui.add_space(18.0);
                             ui.horizontal(|ui| {
-                                ui.add_space(100.0);
-                                let primary = egui::Button::new(
-                                    RichText::new("Pilih Folder")
-                                        .strong()
-                                        .color(p.accent_fg),
-                                )
-                                .fill(p.accent)
-                                .min_size(Vec2::new(140.0, 34.0));
-                                if ui.add(primary).clicked() {
+                                let btn_group_w = 148.0 + 10.0 + 142.0;
+                                let side_pad = ((ui.available_width() - btn_group_w) * 0.5).max(0.0);
+                                ui.add_space(side_pad);
+                                ui.spacing_mut().item_spacing.x = 10.0;
+
+                                if UxButton::primary("Pilih Folder")
+                                    .icon(UxIcon::Folder)
+                                    .min_size(Vec2::new(148.0, 38.0))
+                                    .corner_radius(11)
+                                    .show(ui, t)
+                                    .clicked()
+                                {
                                     if let Some(dir) =
                                         platform::pick_folder(self.active_folder.as_deref())
                                     {
@@ -1714,36 +1953,63 @@ impl ResitRapihApp {
                                     }
                                 }
 
-                                let secondary = egui::Button::new(
-                                    RichText::new("Pilih File").color(p.ink),
-                                )
-                                .fill(p.subtle)
-                                .min_size(Vec2::new(130.0, 34.0));
-                                if ui.add(secondary).clicked() {
-                                    let picked = platform::pick_files(self.active_folder.as_deref());
+                                if UxButton::secondary("Tambah File")
+                                    .icon(UxIcon::FilePlus)
+                                    .min_size(Vec2::new(142.0, 38.0))
+                                    .corner_radius(11)
+                                    .show(ui, t)
+                                    .clicked()
+                                {
+                                    let picked =
+                                        platform::pick_files(self.active_folder.as_deref());
                                     if !picked.is_empty() {
                                         self.add_files(picked, false, ctx);
                                     }
                                 }
                             });
-                            ui.add_space(18.0);
-                            ui.separator();
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new(
-                                    "Pintasan: Ctrl+O Pilih Folder  |  Ctrl+R Rename Terpilih  |  Ctrl+Z Undo Terakhir",
-                                )
-                                .size(11.5)
-                                .color(p.muted),
-                            );
+
+                            ui.add_space(22.0);
+                            paint_hairline(ui, t.line);
+                            ui.add_space(12.0);
+
+                            ui.horizontal(|ui| {
+                                let kbd_w = 430.0;
+                                let side_pad = ((ui.available_width() - kbd_w) * 0.5).max(0.0);
+                                ui.add_space(side_pad);
+                                ui.spacing_mut().item_spacing.x = 14.0;
+                                ux_kbd_badge(ui, "Ctrl+O", "Pilih Folder", t);
+                                ux_kbd_badge(ui, "Ctrl+R", "Rename", t);
+                                ux_kbd_badge(ui, "Ctrl+Z", "Undo", t);
+                            });
                         });
                     });
+
+                // Custom dashed rounded-rectangle border (#432), switching to solid 2px accent on drag hover
+                let rect = frame_resp.response.rect;
+                if hovering_files {
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(22),
+                        Stroke::new(2.0_f32, t.accent),
+                        StrokeKind::Inside,
+                    );
+                } else {
+                    paint_dashed_rounded_rect(
+                        ui.painter(),
+                        rect.shrink(1.0),
+                        21.0,
+                        Stroke::new(1.5_f32, t.line_2),
+                        7.0,
+                        5.0,
+                    );
+                }
             },
         );
     }
 
-    fn render_queue_table(&mut self, ui: &mut egui::Ui, p: Palette) {
+    fn render_queue_table(&mut self, ui: &mut egui::Ui, t: &UxTokens) {
         let visible = self.visible_item_indices();
+        let rm = self.config.reduced_motion;
 
         let actionable_visible: Vec<usize> = visible
             .iter()
@@ -1757,37 +2023,72 @@ impl ResitRapihApp {
         let mut clicked_id: Option<u64> = None;
 
         egui::Frame::new()
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0_f32, p.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(6))
+            .fill(t.surface)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| {
+                if visible.is_empty() {
+                    let avail = ui.available_size();
+                    ui.allocate_ui_with_layout(
+                        avail,
+                        Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.label(t.semibold(
+                                    "Tidak ada dokumen yang cocok dengan filter ini.",
+                                    14.0,
+                                    t.ink,
+                                ));
+                                ui.add_space(6.0);
+                                ui.label(regular(
+                                    "Ubah kata kunci pencarian atau pilih tab Semua untuk melihat seluruh antrean.",
+                                    12.5,
+                                    t.ink_2,
+                                ));
+                                ui.add_space(12.0);
+                                if UxButton::secondary("Reset Filter")
+                                    .min_size(Vec2::new(112.0, 30.0))
+                                    .show(ui, t)
+                                    .clicked()
+                                {
+                                    self.status_filter = StatusFilter::All;
+                                    self.search_query.clear();
+                                }
+                            });
+                        },
+                    );
+                    return;
+                }
+
                 let avail_height = ui.available_height().max(200.0);
+                ui.spacing_mut().item_spacing.x = 6.0;
                 let avail_w = ui.available_width();
-                let orig_col_w = (avail_w * 0.18).clamp(95.0, 150.0);
-                let vendor_col_w = (avail_w * 0.11).clamp(68.0, 102.0);
+                let fixed_and_gaps = 30.0 + 88.0 + 72.0 + 104.0 + 48.0;
+                let flex_budget = (avail_w - fixed_and_gaps).max(300.0);
+                let orig_col_w = (flex_budget * 0.33).clamp(108.0, 185.0);
+                let vendor_col_w = (flex_budget * 0.24).clamp(80.0, 145.0);
+                let target_col_w = (flex_budget - orig_col_w - vendor_col_w).max(110.0);
+
                 TableBuilder::new(ui)
                     .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .sense(egui::Sense::click())
+                    .resizable(false)
+                    .cell_layout(Layout::left_to_right(Align::Center))
+                    .sense(Sense::click())
                     .min_scrolled_height(avail_height)
                     .max_scroll_height(avail_height)
-                    .column(Column::exact(26.0))
-                    .column(Column::initial(orig_col_w).at_least(90.0).clip(true))
-                    .column(Column::exact(82.0))
-                    .column(Column::initial(vendor_col_w).at_least(66.0).clip(true))
-                    .column(Column::exact(78.0))
-                    .column(Column::remainder().at_least(120.0).clip(true))
-                    .column(Column::exact(96.0))
-                    .header(26.0, |mut header| {
+                    .column(Column::exact(30.0))
+                    .column(Column::exact(orig_col_w).clip(true))
+                    .column(Column::exact(88.0))
+                    .column(Column::exact(vendor_col_w).clip(true))
+                    .column(Column::exact(72.0))
+                    .column(Column::exact(target_col_w).clip(true))
+                    .column(Column::exact(104.0))
+                    .header(32.0, |mut header| {
                         header.col(|ui| {
+                            ui.add_space(6.0);
                             let mut checked = all_checked;
-                            if ui
-                                .add_enabled(
-                                    !actionable_visible.is_empty(),
-                                    egui::Checkbox::without_text(&mut checked),
-                                )
+                            if ux_checkbox(ui, &mut checked, !actionable_visible.is_empty(), t, rm)
                                 .changed()
                             {
                                 toggle_all = Some(checked);
@@ -1796,35 +2097,46 @@ impl ResitRapihApp {
                         for title in [
                             "Nama Asli",
                             "Tanggal",
-                            "Vendor",
+                            "Vendor / Siswa",
                             "Total",
-                            "Nama Baru (Preview)",
+                            "Nama Baru",
                             "Status",
                         ] {
                             header.col(|ui| {
-                                ui.label(RichText::new(title).strong().size(12.0).color(p.muted));
+                                ui.label(t.semibold(title, 11.5, t.ink_3));
                             });
                         }
                     })
                     .body(|body| {
-                        body.rows(30.0, visible.len(), |mut row| {
+                        body.rows(38.0, visible.len(), |mut row| {
                             let idx = visible[row.index()];
                             let item = &mut self.items[idx];
                             let is_selected_row = self.selected_item_id == Some(item.id);
                             row.set_selected(is_selected_row);
 
+                            // Col 1: Checkbox + #273 3px vertical left accent bar when inspected
                             row.col(|ui| {
-                                ui.add_enabled(
-                                    !item.status.is_done(),
-                                    egui::Checkbox::without_text(&mut item.selected),
-                                );
+                                if is_selected_row {
+                                    let cell_r = ui.max_rect();
+                                    let bar = Rect::from_min_max(
+                                        Pos2::new(cell_r.left(), cell_r.top() + 3.0),
+                                        Pos2::new(cell_r.left() + 3.0, cell_r.bottom() - 3.0),
+                                    );
+                                    ui.painter().rect_filled(bar, CornerRadius::same(2), t.accent);
+                                }
+                                ui.add_space(6.0);
+                                ux_checkbox(ui, &mut item.selected, !item.status.is_done(), t, rm);
                             });
+
+                            // Col 2: #432 file-type badge + original filename
                             row.col(|ui| {
-                                ui.label(
-                                    RichText::new(&item.original_name).size(12.5).color(p.ink),
-                                )
-                                .on_hover_text(item.path.display().to_string());
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                ux_file_type_badge(ui, &item.original_name, t);
+                                ui.label(regular(&item.original_name, 12.5, t.ink))
+                                    .on_hover_text(item.path.display().to_string());
                             });
+
+                            // Col 3: Monospace ISO date
                             row.col(|ui| {
                                 let date_txt = if item.parsed.date.is_empty() {
                                     "-".to_string()
@@ -1833,85 +2145,98 @@ impl ResitRapihApp {
                                 } else {
                                     item.parsed.date.clone()
                                 };
-                                let resp =
-                                    ui.label(RichText::new(date_txt).monospace().size(12.0).color(
-                                        if item.parsed.date_from_file_mtime {
-                                            p.muted
-                                        } else {
-                                            p.ink
-                                        },
-                                    ));
+                                let col = if item.parsed.date_from_file_mtime {
+                                    t.ink_3
+                                } else {
+                                    t.ink
+                                };
+                                let resp = ui.label(mono(date_txt, 12.0, col));
                                 if item.parsed.date_from_file_mtime {
                                     resp.on_hover_text("Diambil dari tanggal modifikasi file");
                                 }
                             });
+
+                            // Col 4: Vendor + inline Student tag
                             row.col(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 let v = if item.parsed.vendor.is_empty() {
                                     "TanpaVendor"
                                 } else {
                                     &item.parsed.vendor
                                 };
-                                ui.label(RichText::new(v).size(12.5).color(
-                                    if item.parsed.vendor.is_empty() {
-                                        p.muted
-                                    } else {
-                                        p.ink
-                                    },
-                                ));
+                                let v_col = if item.parsed.vendor.is_empty() {
+                                    t.ink_3
+                                } else {
+                                    t.ink
+                                };
+                                ui.label(regular(v, 12.5, v_col));
+                                if !item.parsed.student_name.trim().is_empty() {
+                                    ui.label(regular(
+                                        format!("· {}", item.parsed.student_name.trim()),
+                                        11.5,
+                                        t.ink_2,
+                                    ));
+                                }
                             });
+
+                            // Col 5: Monospace SemiBold amount
                             row.col(|ui| {
                                 let amt = if item.parsed.amount.is_empty() {
                                     "-"
                                 } else {
                                     &item.parsed.amount
                                 };
-                                ui.label(RichText::new(amt).monospace().size(12.0).color(p.ink));
-                            });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(&item.target_name)
-                                        .monospace()
-                                        .size(12.0)
-                                        .color(p.accent),
-                                )
-                                .on_hover_text(&item.target_name);
-                            });
-                            row.col(|ui| {
-                                let (label, fg, bg, tooltip) = if let Some(guru) = &item.wa_sent_to
-                                {
-                                    (
-                                        "Terkirim WA",
-                                        p.ready_fg,
-                                        p.ready_bg,
-                                        Some(format!("Resit sudah dikirim via WAHA ke {guru}")),
-                                    )
+                                let col = if item.parsed.amount.is_empty() {
+                                    t.ink_3
                                 } else {
-                                    let (fg, bg) = match &item.status {
-                                        ItemStatus::Ready => (p.ready_fg, p.ready_bg),
-                                        ItemStatus::NeedsReview(_) => (p.review_fg, p.review_bg),
-                                        ItemStatus::AlreadyMatching | ItemStatus::Renamed => {
-                                            (p.done_fg, p.done_bg)
-                                        }
-                                        ItemStatus::Error(_) => (p.err_fg, p.err_bg),
-                                    };
-                                    (
-                                        item.status.label(),
-                                        fg,
-                                        bg,
-                                        item.status.detail().map(str::to_string),
-                                    )
+                                    t.ink
                                 };
-                                let badge = egui::Frame::new()
-                                    .fill(bg)
-                                    .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::symmetric(8, 2))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(label).strong().size(11.0).color(fg),
-                                        );
-                                    });
+                                ui.label(mono(amt, 12.0, col));
+                            });
+
+                            // Col 6: Target filename preview in accent monospace
+                            row.col(|ui| {
+                                ui.label(mono(&item.target_name, 12.0, t.accent))
+                                    .on_hover_text(&item.target_name);
+                            });
+
+                            // Col 7: Semantic Status Pill with 6px colored dot
+                            row.col(|ui| {
+                                let (label, fg, bg, dot, tooltip) =
+                                    if let Some(guru) = &item.wa_sent_to {
+                                        (
+                                            "Terkirim WA",
+                                            t.mint_fg,
+                                            t.mint_bg,
+                                            t.mint_dot,
+                                            Some(format!(
+                                                "Resit sudah dikirim via WAHA ke {guru}"
+                                            )),
+                                        )
+                                    } else {
+                                        let (fg, bg, dot) = match &item.status {
+                                            ItemStatus::Ready => (t.mint_fg, t.mint_bg, t.mint_dot),
+                                            ItemStatus::NeedsReview(_) => {
+                                                (t.warn_fg, t.warn_bg, t.warn_dot)
+                                            }
+                                            ItemStatus::AlreadyMatching | ItemStatus::Renamed => {
+                                                (t.info_fg, t.info_bg, t.info_dot)
+                                            }
+                                            ItemStatus::Error(_) => {
+                                                (t.danger_fg, t.danger_bg, t.danger_dot)
+                                            }
+                                        };
+                                        (
+                                            item.status.label(),
+                                            fg,
+                                            bg,
+                                            dot,
+                                            item.status.detail().map(str::to_string),
+                                        )
+                                    };
+                                let pill_resp = ux_status_pill(ui, label, fg, bg, dot, t);
                                 if let Some(detail) = tooltip {
-                                    badge.response.on_hover_text(detail);
+                                    pill_resp.on_hover_text(detail);
                                 }
                             });
 
@@ -1937,59 +2262,129 @@ impl ResitRapihApp {
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         sel_id: u64,
-        p: Palette,
+        t: &UxTokens,
     ) {
         let Some(idx) = self.items.iter().position(|i| i.id == sel_id) else {
             return;
         };
+        let visible = self.visible_item_indices();
+        let vis_pos = visible.iter().position(|&i| i == idx);
+        let vis_len = visible.len();
+        let rm = self.config.reduced_motion;
 
         let mut close_inspector = false;
+        let mut nav_target_id: Option<u64> = None;
         let mut field_edited = false;
         let mut rename_this = false;
         let mut send_waha_this = false;
         let mut open_location = false;
 
+        // #273 Inspector Header Toolbar: < > "1 dari 6" "Inspektor" [X]
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Inspektor Dokumen")
-                    .strong()
-                    .size(15.0)
-                    .color(p.ink),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Tutup").clicked() {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let can_prev = vis_pos.is_some_and(|p| p > 0);
+            let can_next = vis_pos.is_some_and(|p| p + 1 < vis_len);
+
+            if ux_icon_button(
+                ui,
+                UxIcon::ChevronLeft,
+                28.0,
+                can_prev,
+                "Dokumen sebelumnya (K)",
+                t,
+            )
+            .clicked()
+            {
+                if let Some(p) = vis_pos {
+                    if p > 0 {
+                        nav_target_id = Some(self.items[visible[p - 1]].id);
+                    }
+                }
+            }
+            if ux_icon_button(
+                ui,
+                UxIcon::ChevronRight,
+                28.0,
+                can_next,
+                "Dokumen berikutnya (J)",
+                t,
+            )
+            .clicked()
+            {
+                if let Some(p) = vis_pos {
+                    if p + 1 < vis_len {
+                        nav_target_id = Some(self.items[visible[p + 1]].id);
+                    }
+                }
+            }
+
+            if let Some(p) = vis_pos {
+                ui.add_space(3.0);
+                ui.label(t.semibold(format!("{} dari {}", p + 1, vis_len), 11.5, t.ink_3));
+            }
+
+            ui.add_space(4.0);
+            ui.label(t.semibold("Inspektor", 14.0, t.ink));
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ux_icon_button(ui, UxIcon::Close, 28.0, true, "Tutup Inspektor (Esc)", t)
+                    .clicked()
+                {
                     close_inspector = true;
                 }
             });
         });
-        ui.separator();
+
+        ui.add_space(10.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(10.0);
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             let item = &mut self.items[idx];
 
-            ui.label(
-                RichText::new(&item.original_name)
-                    .strong()
-                    .size(13.0)
-                    .color(p.ink),
-            );
-            ui.label(
-                RichText::new(format!("Sumber: {}", item.source.label()))
-                    .size(11.5)
-                    .color(p.muted),
-            );
+            // Filename + file-type badge
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ux_file_type_badge(ui, &item.original_name, t);
+                ui.label(t.semibold(&item.original_name, 13.5, t.ink));
+            });
+            ui.add_space(8.0);
+
+            // #273 Two-column surface_2 rounded-10px KV summary tiles
+            let (status_lbl, status_col) = if let Some(guru) = &item.wa_sent_to {
+                (format!("Terkirim ({guru})"), t.mint_fg)
+            } else {
+                let col = match &item.status {
+                    ItemStatus::Ready => t.mint_fg,
+                    ItemStatus::NeedsReview(_) => t.warn_fg,
+                    ItemStatus::AlreadyMatching | ItemStatus::Renamed => t.info_fg,
+                    ItemStatus::Error(_) => t.danger_fg,
+                };
+                (item.status.label().to_string(), col)
+            };
+            ui.columns(2, |cols| {
+                ux_kv_tile(&mut cols[0], "SUMBER", item.source.label(), t.ink, t);
+                ux_kv_tile(&mut cols[1], "STATUS", &status_lbl, status_col, t);
+            });
+
             if let Some(detail) = item.status.detail() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(detail).size(11.5).color(p.review_fg));
-            }
-            if let Some(guru) = &item.wa_sent_to {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!("Terkirim WA ke: {guru}"))
-                        .strong()
-                        .size(11.5)
-                        .color(p.ready_fg),
-                );
+                ui.add_space(8.0);
+                let (fg, bg) = match &item.status {
+                    ItemStatus::Error(_) => (t.danger_fg, t.danger_bg),
+                    _ => (t.warn_fg, t.warn_bg),
+                };
+                egui::Frame::new()
+                    .fill(bg)
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let (ic_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            paint_icon(ui.painter(), ic_r, UxIcon::AlertTriangle, fg);
+                            ui.label(regular(detail, 11.5, fg));
+                        });
+                    });
             }
 
             // Lazy upload thumbnail texture
@@ -2009,17 +2404,17 @@ impl ResitRapihApp {
             }
 
             if let Some(tex) = &item.texture {
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 let tex_size = tex.size_vec2();
-                let max_w = ui.available_width().min(280.0);
+                let max_w = ui.available_width().min(290.0);
                 let max_h = 115.0;
                 let scale = (max_w / tex_size.x).min(max_h / tex_size.y).min(1.0);
                 let draw_size = tex_size * scale;
                 egui::Frame::new()
-                    .fill(p.subtle)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(8, 6))
+                    .fill(t.surface_2)
+                    .stroke(Stroke::new(1.0_f32, t.line))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             ui.image((tex.id(), draw_size));
@@ -2027,29 +2422,26 @@ impl ResitRapihApp {
                     });
             }
 
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new("Data Terdeteksi (Bisa Diedit)")
-                    .strong()
-                    .size(12.5)
-                    .color(p.muted),
-            );
-            ui.add_space(4.0);
+            ui.add_space(12.0);
+            ui.label(t.semibold("Data Terdeteksi", 12.0, t.ink_2));
+            ui.add_space(6.0);
 
+            let input_w = (ui.available_width() - 96.0).clamp(150.0, 240.0);
             egui::Grid::new("inspector_fields_grid")
                 .num_columns(2)
-                .spacing([8.0, 6.0])
+                .spacing([8.0, 7.0])
                 .show(ui, |ui| {
                     let date_label = if item.parsed.date_from_file_mtime {
-                        "Tanggal (tgl file):"
+                        "Tanggal (file):"
                     } else {
                         "Tanggal:"
                     };
-                    ui.label(RichText::new(date_label).size(12.0).color(p.muted));
+                    ui.label(regular(date_label, 12.0, t.ink_2));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut item.parsed.date)
-                                .desired_width(185.0)
+                                .font(mono_font(12.0))
+                                .desired_width(input_w)
                                 .hint_text("YYYY-MM-DD"),
                         )
                         .changed()
@@ -2059,11 +2451,11 @@ impl ResitRapihApp {
                     }
                     ui.end_row();
 
-                    ui.label(RichText::new("Vendor:").size(12.0).color(p.muted));
+                    ui.label(regular("Vendor:", 12.0, t.ink_2));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut item.parsed.vendor)
-                                .desired_width(185.0)
+                                .desired_width(input_w)
                                 .hint_text("Nama toko / penyedia"),
                         )
                         .changed()
@@ -2072,11 +2464,12 @@ impl ResitRapihApp {
                     }
                     ui.end_row();
 
-                    ui.label(RichText::new("Total:").size(12.0).color(p.muted));
+                    ui.label(regular("Total:", 12.0, t.ink_2));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut item.parsed.amount)
-                                .desired_width(185.0)
+                                .font(mono_font(12.0))
+                                .desired_width(input_w)
                                 .hint_text("Rp125000 / RM45.90"),
                         )
                         .changed()
@@ -2085,11 +2478,12 @@ impl ResitRapihApp {
                     }
                     ui.end_row();
 
-                    ui.label(RichText::new("No. Resit:").size(12.0).color(p.muted));
+                    ui.label(regular("No. Resit:", 12.0, t.ink_2));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut item.parsed.invoice)
-                                .desired_width(185.0)
+                                .font(mono_font(12.0))
+                                .desired_width(input_w)
                                 .hint_text("Opsional"),
                         )
                         .changed()
@@ -2098,14 +2492,14 @@ impl ResitRapihApp {
                     }
                     ui.end_row();
 
-                    ui.label(RichText::new("Kategori:").size(12.0).color(p.muted));
+                    ui.label(regular("Kategori:", 12.0, t.ink_2));
                     egui::ComboBox::from_id_salt("inspector_category")
                         .selected_text(if item.parsed.category.is_empty() {
                             "Lainnya"
                         } else {
                             &item.parsed.category
                         })
-                        .width(185.0)
+                        .width(input_w)
                         .show_ui(ui, |ui| {
                             for &cat in CATEGORIES {
                                 if ui
@@ -2120,12 +2514,12 @@ impl ResitRapihApp {
                         });
                     ui.end_row();
 
-                    ui.label(RichText::new("Yuran:").size(12.0).color(p.muted));
-                    if ui
-                        .checkbox(&mut item.parsed.is_student_fee, "Resit Yuran Siswa")
-                        .changed()
-                    {
-                        if item.parsed.is_student_fee {
+                    ui.label(regular("Yuran Siswa:", 12.0, t.ink_2));
+                    let mut is_fee =
+                        item.parsed.is_student_fee || item.parsed.category == "Yuran Siswa";
+                    if ux_switch(ui, &mut is_fee, "Resit Yuran Siswa", true, t, rm).changed() {
+                        item.parsed.is_student_fee = is_fee;
+                        if is_fee {
                             item.parsed.category = "Yuran Siswa".to_string();
                         } else if item.parsed.category == "Yuran Siswa" {
                             item.parsed.category = "Lainnya".to_string();
@@ -2138,11 +2532,11 @@ impl ResitRapihApp {
                         || item.parsed.category == "Yuran Siswa"
                         || !item.parsed.student_name.is_empty()
                     {
-                        ui.label(RichText::new("Nama Siswa:").size(12.0).color(p.muted));
+                        ui.label(regular("Nama Siswa:", 12.0, t.ink_2));
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut item.parsed.student_name)
-                                    .desired_width(185.0)
+                                    .desired_width(input_w)
                                     .hint_text("Nama siswa / murid"),
                             )
                             .changed()
@@ -2153,50 +2547,57 @@ impl ResitRapihApp {
                     }
                 });
 
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new("Preview Nama Baru:")
-                    .strong()
-                    .size(12.0)
-                    .color(p.muted),
-            );
+            ui.add_space(12.0);
+            ui.label(t.semibold("Preview Nama Baru", 11.5, t.ink_3));
+            ui.add_space(4.0);
             egui::Frame::new()
-                .fill(p.subtle)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::same(8))
+                .fill(t.surface_2)
+                .stroke(Stroke::new(1.0_f32, t.line))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(&item.target_name)
-                            .monospace()
-                            .size(12.5)
-                            .color(p.accent),
-                    );
+                    ui.set_min_width(ui.available_width());
+                    ui.label(mono(&item.target_name, 12.0, t.accent));
                 });
 
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                let can_rename = !item.status.is_done();
-                let btn =
-                    egui::Button::new(RichText::new("Rename File Ini").strong().color(p.accent_fg))
-                        .fill(p.accent);
-                if ui.add_enabled(can_rename, btn).clicked() {
-                    rename_this = true;
-                }
-                if ui
-                    .button(RichText::new("Kirim via WAHA").color(p.ink))
+            ui.add_space(12.0);
+            let can_rename = !item.status.is_done();
+            let full_w = ui.available_width();
+            if UxButton::primary("Rename File Ini")
+                .icon(UxIcon::Check)
+                .enabled(can_rename)
+                .min_size(Vec2::new(full_w, 34.0))
+                .corner_radius(10)
+                .show(ui, t)
+                .clicked()
+            {
+                rename_this = true;
+            }
+            ui.add_space(6.0);
+            ui.columns(2, |cols| {
+                let w0 = cols[0].available_width();
+                if UxButton::secondary("Kirim via WAHA")
+                    .icon(UxIcon::Send)
+                    .min_size(Vec2::new(w0, 30.0))
+                    .show(&mut cols[0], t)
                     .on_hover_text("Kirim resit ini ke Guru via WhatsApp (WAHA)")
                     .clicked()
                 {
                     send_waha_this = true;
                 }
-                if ui.button("Buka Lokasi File").clicked() {
+                let w1 = cols[1].available_width();
+                if UxButton::secondary("Buka Lokasi")
+                    .icon(UxIcon::ExternalLink)
+                    .min_size(Vec2::new(w1, 30.0))
+                    .show(&mut cols[1], t)
+                    .clicked()
+                {
                     open_location = true;
                 }
             });
 
             ui.add_space(12.0);
-            egui::CollapsingHeader::new("Teks Terbaca")
+            egui::CollapsingHeader::new(t.semibold("Teks Terbaca", 12.0, t.ink_2))
                 .default_open(false)
                 .show(ui, |ui| {
                     let preview_text = if item.raw_text.trim().is_empty() {
@@ -2205,11 +2606,11 @@ impl ResitRapihApp {
                         item.raw_text.as_str()
                     };
                     egui::ScrollArea::vertical()
-                        .max_height(180.0)
+                        .max_height(160.0)
                         .show(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::multiline(&mut preview_text.to_string())
-                                    .font(egui::TextStyle::Monospace)
+                                    .font(mono_font(11.0))
                                     .desired_width(f32::INFINITY)
                                     .interactive(false),
                             );
@@ -2217,6 +2618,9 @@ impl ResitRapihApp {
                 });
         });
 
+        if let Some(next_id) = nav_target_id {
+            self.selected_item_id = Some(next_id);
+        }
         if close_inspector {
             self.selected_item_id = None;
         }
@@ -2244,12 +2648,12 @@ impl ResitRapihApp {
         if open_location {
             let path = self.items[idx].path.clone();
             if let Err(e) = platform::reveal_in_file_manager(&path) {
-                self.banner = Some((BannerKind::Error, e));
+                self.push_toast(ToastKind::Error, e, false);
             }
         }
     }
 
-    fn render_bottom_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
+    fn render_bottom_bar(&mut self, ui: &mut egui::Ui, t: &UxTokens) {
         let total = self.items.len();
         let selected_count = self
             .items
@@ -2258,33 +2662,39 @@ impl ResitRapihApp {
             .count();
 
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("{selected_count} dipilih dari {total} file"))
-                    .size(13.0)
-                    .color(p.muted),
-            );
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(t.semibold(format!("{selected_count} dipilih"), 13.0, t.ink));
+            ui.label(regular(format!("dari {total} file"), 13.0, t.ink_2));
+            ui.add_space(10.0);
+            ui.label(regular("Ctrl+R Rename · Ctrl+Z Undo", 11.5, t.ink_3));
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+
                 let cta_text = format!("Rename Terpilih ({selected_count} File)");
-                let cta_btn =
-                    egui::Button::new(RichText::new(cta_text).strong().color(p.accent_fg))
-                        .fill(p.accent)
-                        .min_size(Vec2::new(185.0, 32.0));
-                if ui.add_enabled(selected_count > 0, cta_btn).clicked() {
+                if UxButton::primary(&cta_text)
+                    .icon(UxIcon::Check)
+                    .enabled(selected_count > 0)
+                    .min_size(Vec2::new(196.0, 34.0))
+                    .corner_radius(11)
+                    .show(ui, t)
+                    .clicked()
+                {
                     self.rename_selected();
                 }
 
                 let undo_label = if self.undo_last_count > 0 {
-                    format!("Undo Terakhir ({} file, Ctrl+Z)", self.undo_last_count)
+                    format!("Undo Terakhir ({} file)", self.undo_last_count)
                 } else {
-                    "Undo Terakhir (Ctrl+Z)".to_string()
+                    "Undo Terakhir".to_string()
                 };
-                if ui
-                    .add_enabled(
-                        self.undo_last_count > 0,
-                        egui::Button::new(RichText::new(undo_label).color(p.ink))
-                            .min_size(Vec2::new(175.0, 32.0)),
-                    )
+                if UxButton::secondary(&undo_label)
+                    .icon(UxIcon::Undo)
+                    .enabled(self.undo_last_count > 0)
+                    .min_size(Vec2::new(165.0, 34.0))
+                    .corner_radius(10)
+                    .show(ui, t)
+                    .on_hover_text("Batalkan batch rename terakhir (Ctrl+Z)")
                     .clicked()
                 {
                     self.perform_undo();
@@ -2377,8 +2787,9 @@ impl ResitRapihApp {
         self.waha_modal.sending_in_progress = true;
         self.waha_modal.sending_done = 0;
         self.waha_modal.sending_total = total;
-        self.waha_modal.sending_label = format!("Menyiapkan pengiriman {total} resit...");
+        self.waha_modal.sending_label = format!("Menyiapkan pengiriman {total} resit\u{2026}");
         self.waha_modal.summary_msg = None;
+        self.waha_modal.open_picker_id = None;
 
         let waha_cfg = self.config.waha.clone();
         let tx = self.waha_tx.clone();
@@ -2393,7 +2804,7 @@ impl ResitRapihApp {
                     done: job_pos,
                     total,
                     label: format!(
-                        "Mengirim {} / {} resit ke {}...",
+                        "Mengirim {} / {} resit ke {}\u{2026}",
                         job_pos + 1,
                         total,
                         recipient_label
@@ -2419,84 +2830,91 @@ impl ResitRapihApp {
         });
     }
 
-    fn render_settings_modal(&mut self, ctx: &egui::Context, p: Palette) {
-        let mut open = self.settings_open;
+    fn render_settings_modal(&mut self, ctx: &egui::Context, t: &UxTokens) {
         let mut close_clicked = false;
         let mut should_save = false;
         let mut trigger_waha_test = false;
+        let rm = self.config.reduced_motion;
 
-        let screen_center = ctx.screen_rect().center();
-        let scroll_max_h = (ctx.screen_rect().height() - 210.0).clamp(240.0, 470.0);
+        let scroll_max_h = (ctx.screen_rect().height() - 190.0).clamp(240.0, 505.0);
+        let modal_cfg = UxModalConfig {
+            id: "settings_modal",
+            title: "Pengaturan ResitRapih",
+            subtitle: "Konfigurasi OCR, AI Vision, server WAHA, dan daftar kontak Guru",
+            icon: UxIcon::Sliders,
+            width: 660.0,
+            closable: true,
+            suppress_backdrop_close: false,
+        };
 
-        egui::Window::new("Pengaturan ResitRapih")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(screen_center)
-            .default_width(640.0)
-            .show(ctx, |ui| {
-                // Tab header bar
-                ui.horizontal(|ui| {
-                    for (tab, label) in [
-                        (SettingsTab::OcrAndAi, "OCR & AI Vision"),
-                        (SettingsTab::WahaAndTeachers, "WAHA & Daftar Guru"),
-                    ] {
-                        let active = self.settings_tab == tab;
-                        let btn = egui::Button::new(
-                            RichText::new(label).strong().size(13.0).color(if active {
-                                p.accent_fg
-                            } else {
-                                p.ink
-                            }),
-                        )
-                        .fill(if active { p.accent } else { p.subtle })
-                        .min_size(Vec2::new(155.0, 28.0));
-                        if ui.add(btn).clicked() {
-                            self.settings_tab = tab;
-                        }
+        let (backdrop_or_x_closed, ()) = ux_modal(ctx, &modal_cfg, t, rm, |ui| {
+            // #416 Sliding Pill Segmented Tabs
+            let mut tab_idx = match self.settings_tab {
+                SettingsTab::OcrAndAi => 0,
+                SettingsTab::WahaAndTeachers => 1,
+            };
+            let tabs = [
+                SegTab {
+                    label: "OCR & AI Vision",
+                    count: None,
+                },
+                SegTab {
+                    label: "WAHA & Daftar Guru",
+                    count: if self.config.teachers.is_empty() {
+                        None
+                    } else {
+                        Some(self.config.teachers.len())
+                    },
+                },
+            ];
+            if ux_segmented_tabs(ui, "settings_header_tabs", &tabs, &mut tab_idx, t, rm) {
+                self.settings_tab = if tab_idx == 1 {
+                    SettingsTab::WahaAndTeachers
+                } else {
+                    SettingsTab::OcrAndAi
+                };
+            }
+
+            ui.add_space(12.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt("settings_body_scroll")
+                .max_height(scroll_max_h)
+                .show(ui, |ui| match self.settings_tab {
+                    SettingsTab::OcrAndAi => {
+                        self.render_settings_tab_ocr_ai(ui, t, &mut should_save);
+                    }
+                    SettingsTab::WahaAndTeachers => {
+                        self.render_settings_tab_waha_teachers(
+                            ui,
+                            t,
+                            &mut should_save,
+                            &mut trigger_waha_test,
+                        );
                     }
                 });
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
 
-                egui::ScrollArea::vertical()
-                    .max_height(scroll_max_h)
-                    .show(ui, |ui| match self.settings_tab {
-                        SettingsTab::OcrAndAi => {
-                            self.render_settings_tab_ocr_ai(ui, p, &mut should_save);
-                        }
-                        SettingsTab::WahaAndTeachers => {
-                            self.render_settings_tab_waha_teachers(
-                                ui,
-                                p,
-                                &mut should_save,
-                                &mut trigger_waha_test,
-                            );
-                        }
-                    });
+            ui.add_space(12.0);
+            paint_hairline(ui, t.line);
+            ui.add_space(12.0);
 
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Simpan & Tutup").strong().color(p.accent_fg),
-                            )
-                            .fill(p.accent),
-                        )
-                        .clicked()
-                    {
-                        should_save = true;
-                        close_clicked = true;
-                    }
-                });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if UxButton::primary("Simpan & Tutup")
+                    .icon(UxIcon::Check)
+                    .min_size(Vec2::new(152.0, 34.0))
+                    .corner_radius(10)
+                    .show(ui, t)
+                    .clicked()
+                {
+                    should_save = true;
+                    close_clicked = true;
+                }
             });
+        });
 
-        self.settings_open = open && !close_clicked;
+        if backdrop_or_x_closed || close_clicked {
+            self.settings_open = false;
+        }
         if should_save {
             self.save_config();
         }
@@ -2508,74 +2926,60 @@ impl ResitRapihApp {
     fn render_settings_tab_ocr_ai(
         &mut self,
         ui: &mut egui::Ui,
-        p: Palette,
+        t: &UxTokens,
         should_save: &mut bool,
     ) {
-        ui.label(
-            RichText::new("Mode Pembacaan Dokumen")
-                .strong()
-                .color(p.ink),
-        );
+        let rm = self.config.reduced_motion;
+
+        ui.label(t.semibold("Mode Pembacaan Dokumen", 13.0, t.ink));
+        ui.add_space(6.0);
         for mode in [
             OcrMode::OfflineOnly,
             OcrMode::HybridAiFallback,
             OcrMode::AiVisionAlways,
         ] {
-            if ui
-                .radio_value(&mut self.config.ocr_mode, mode, mode.label())
-                .changed()
-            {
+            if ux_radio(ui, self.config.ocr_mode == mode, mode.label(), t, rm).clicked() {
+                self.config.ocr_mode = mode;
                 *should_save = true;
             }
+            ui.add_space(3.0);
         }
 
         ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("AI Vision API (Opsional untuk Mode Hibrida / AI)")
-                .strong()
-                .color(p.ink),
-        );
-        ui.add_space(4.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(10.0);
+
+        ui.label(t.semibold(
+            "AI Vision API (Opsional untuk Mode Hibrida / AI)",
+            13.0,
+            t.ink,
+        ));
+        ui.add_space(6.0);
 
         egui::Grid::new("ai_settings_grid")
             .num_columns(2)
-            .spacing([10.0, 6.0])
+            .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Provider:");
+                ui.label(regular("Provider:", 12.5, t.ink_2));
                 ui.horizontal(|ui| {
-                    let mut provider = self.config.ai_provider;
-                    if ui
-                        .radio_value(
-                            &mut provider,
-                            AiProvider::Gemini,
-                            AiProvider::Gemini.label(),
-                        )
-                        .changed()
-                    {
-                        self.config.apply_provider_defaults(provider);
-                        *should_save = true;
-                    }
-                    if ui
-                        .radio_value(
-                            &mut provider,
-                            AiProvider::OpenAiCompatible,
-                            AiProvider::OpenAiCompatible.label(),
-                        )
-                        .changed()
-                    {
-                        self.config.apply_provider_defaults(provider);
-                        *should_save = true;
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    for prov in [AiProvider::Gemini, AiProvider::OpenAiCompatible] {
+                        if ux_radio(ui, self.config.ai_provider == prov, prov.label(), t, rm)
+                            .clicked()
+                        {
+                            self.config.apply_provider_defaults(prov);
+                            *should_save = true;
+                        }
                     }
                 });
                 ui.end_row();
 
-                ui.label("Endpoint URL:");
+                ui.label(regular("Endpoint URL:", 12.5, t.ink_2));
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut self.config.ai_endpoint)
-                            .desired_width(360.0),
+                            .font(mono_font(12.0))
+                            .desired_width(390.0),
                     )
                     .changed()
                 {
@@ -2583,66 +2987,79 @@ impl ResitRapihApp {
                 }
                 ui.end_row();
 
-                ui.label("Model:");
+                ui.label(regular("Model:", 12.5, t.ink_2));
                 if ui
-                    .add(egui::TextEdit::singleline(&mut self.config.ai_model).desired_width(240.0))
+                    .add(
+                        egui::TextEdit::singleline(&mut self.config.ai_model)
+                            .font(mono_font(12.0))
+                            .desired_width(260.0),
+                    )
                     .changed()
                 {
                     *should_save = true;
                 }
                 ui.end_row();
 
-                ui.label("API Key:");
+                ui.label(regular("API Key:", 12.5, t.ink_2));
                 ui.horizontal(|ui| {
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.config.ai_api_key)
                                 .password(!self.show_api_key)
-                                .desired_width(280.0)
-                                .hint_text("Tempel API key di sini"),
+                                .font(mono_font(12.0))
+                                .desired_width(310.0)
+                                .hint_text("Tempel API key di sini\u{2026}"),
                         )
                         .changed()
                     {
                         *should_save = true;
                     }
-                    let toggle_lbl = if self.show_api_key {
-                        "Sembunyikan"
+                    let eye_ic = if self.show_api_key {
+                        UxIcon::EyeOff
                     } else {
-                        "Lihat"
+                        UxIcon::Eye
                     };
-                    if ui.small_button(toggle_lbl).clicked() {
+                    let tip = if self.show_api_key {
+                        "Sembunyikan API Key"
+                    } else {
+                        "Lihat API Key"
+                    };
+                    if ux_icon_button(ui, eye_ic, 28.0, true, tip, t).clicked() {
                         self.show_api_key = !self.show_api_key;
                     }
                 });
                 ui.end_row();
             });
 
+        ui.add_space(12.0);
+        paint_hairline(ui, t.line);
         ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(8.0);
-        ui.label(RichText::new("Alias Vendor Kustom").strong().color(p.ink));
-        ui.label(
-            RichText::new(
-                "Contoh: jika di struk tertulis 'KOPERASI MAJU', ubah otomatis menjadi 'KoperasiMaju'.",
-            )
-            .size(11.5)
-            .color(p.muted),
-        );
-        ui.add_space(4.0);
+
+        ui.label(t.semibold("Alias Vendor Kustom", 13.0, t.ink));
+        ui.label(regular(
+            "Contoh: jika di struk tertulis 'KOPERASI MAJU', ubah otomatis menjadi 'KoperasiMaju'.",
+            11.5,
+            t.ink_2,
+        ));
+        ui.add_space(6.0);
 
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_alias_from)
-                    .desired_width(190.0)
+                    .desired_width(210.0)
                     .hint_text("Teks di struk"),
             );
-            ui.label("->");
+            ui.label(t.semibold("->", 12.0, t.ink_3));
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_alias_to)
-                    .desired_width(170.0)
+                    .desired_width(185.0)
                     .hint_text("Nama vendor singkat"),
             );
-            if ui.button("Tambah").clicked() {
+            if UxButton::secondary("Tambah")
+                .min_size(Vec2::new(82.0, 28.0))
+                .show(ui, t)
+                .clicked()
+            {
                 let from = self.new_alias_from.trim().to_string();
                 let to = self.new_alias_to.trim().to_string();
                 if !from.is_empty() && !to.is_empty() {
@@ -2656,9 +3073,10 @@ impl ResitRapihApp {
 
         let mut remove_idx = None;
         for (i, (from, to)) in self.config.custom_vendor_aliases.iter().enumerate() {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(format!("{from} -> {to}"));
-                if ui.small_button("Hapus").clicked() {
+                ui.label(mono(format!("{from} -> {to}"), 12.0, t.ink));
+                if ux_icon_button(ui, UxIcon::Trash, 24.0, true, "Hapus alias", t).clicked() {
                     remove_idx = Some(i);
                 }
             });
@@ -2667,31 +3085,52 @@ impl ResitRapihApp {
             self.config.custom_vendor_aliases.remove(i);
             *should_save = true;
         }
+
+        ui.add_space(12.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(10.0);
+
+        ui.label(t.semibold("Aksesibilitas & Gerakan", 13.0, t.ink));
+        ui.add_space(6.0);
+        let mut next_rm = self.config.reduced_motion;
+        if ux_switch(
+            ui,
+            &mut next_rm,
+            "Kurangi animasi (Reduced Motion)",
+            true,
+            t,
+            rm,
+        )
+        .on_hover_text("Matikan transisi geser pada tab, sakelar tema, dan modal")
+        .changed()
+        {
+            self.config.reduced_motion = next_rm;
+            *should_save = true;
+        }
     }
 
     fn render_settings_tab_waha_teachers(
         &mut self,
         ui: &mut egui::Ui,
-        p: Palette,
+        t: &UxTokens,
         should_save: &mut bool,
         trigger_waha_test: &mut bool,
     ) {
-        ui.label(
-            RichText::new("Konfigurasi Server WAHA (WhatsApp HTTP API)")
-                .strong()
-                .color(p.ink),
-        );
-        ui.add_space(4.0);
+        let rm = self.config.reduced_motion;
+
+        ui.label(t.semibold("Konfigurasi Server WAHA (WhatsApp HTTP API)", 13.0, t.ink));
+        ui.add_space(6.0);
 
         egui::Grid::new("waha_settings_grid")
             .num_columns(2)
-            .spacing([10.0, 6.0])
+            .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("URL Server WAHA:");
+                ui.label(regular("URL Server WAHA:", 12.5, t.ink_2));
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut self.config.waha.base_url)
-                            .desired_width(370.0)
+                            .font(mono_font(12.0))
+                            .desired_width(390.0)
                             .hint_text("http://localhost:3000 atau https://waha.domain.com"),
                     )
                     .changed()
@@ -2700,11 +3139,12 @@ impl ResitRapihApp {
                 }
                 ui.end_row();
 
-                ui.label("Nama Sesi:");
+                ui.label(regular("Nama Sesi:", 12.5, t.ink_2));
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut self.config.waha.session)
-                            .desired_width(200.0)
+                            .font(mono_font(12.0))
+                            .desired_width(210.0)
                             .hint_text("default"),
                     )
                     .changed()
@@ -2713,133 +3153,172 @@ impl ResitRapihApp {
                 }
                 ui.end_row();
 
-                ui.label("API Key WAHA:");
+                ui.label(regular("API Key WAHA:", 12.5, t.ink_2));
                 ui.horizontal(|ui| {
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.config.waha.api_key)
                                 .password(!self.show_waha_api_key)
-                                .desired_width(280.0)
+                                .font(mono_font(12.0))
+                                .desired_width(310.0)
                                 .hint_text("Header X-Api-Key (opsional)"),
                         )
                         .changed()
                     {
                         *should_save = true;
                     }
-                    let toggle_lbl = if self.show_waha_api_key {
-                        "Sembunyikan"
+                    let eye_ic = if self.show_waha_api_key {
+                        UxIcon::EyeOff
                     } else {
-                        "Lihat"
+                        UxIcon::Eye
                     };
-                    if ui.small_button(toggle_lbl).clicked() {
+                    let tip = if self.show_waha_api_key {
+                        "Sembunyikan API Key WAHA"
+                    } else {
+                        "Lihat API Key WAHA"
+                    };
+                    if ux_icon_button(ui, eye_ic, 28.0, true, tip, t).clicked() {
                         self.show_waha_api_key = !self.show_waha_api_key;
                     }
                 });
                 ui.end_row();
             });
 
-        ui.add_space(6.0);
-        if ui
-            .checkbox(
-                &mut self.config.waha.auto_prompt_after_rename,
-                "Tampilkan pilihan kirim ke Guru otomatis setelah rename resit yuran",
-            )
-            .changed()
+        ui.add_space(10.0);
+        if ux_switch(
+            ui,
+            &mut self.config.waha.auto_prompt_after_rename,
+            "Kirim otomatis pasca-rename resit yuran siswa",
+            true,
+            t,
+            rm,
+        )
+        .changed()
         {
             *should_save = true;
         }
-        if ui
-            .checkbox(
-                &mut self.config.waha.humanize_typing,
-                "Simulasi mengetik alami sebelum kirim",
-            )
-            .changed()
+        ui.add_space(5.0);
+        if ux_switch(
+            ui,
+            &mut self.config.waha.humanize_typing,
+            "Simulasi mengetik alami sebelum kirim",
+            true,
+            t,
+            rm,
+        )
+        .changed()
         {
             *should_save = true;
         }
-        if ui
-            .checkbox(
-                &mut self.config.waha.send_all_as_document,
-                "Kirim semua file sebagai dokumen (termasuk JPG/PNG)",
-            )
-            .changed()
+        ui.add_space(5.0);
+        if ux_switch(
+            ui,
+            &mut self.config.waha.send_all_as_document,
+            "Kirim semua file sebagai dokumen (termasuk JPG/PNG)",
+            true,
+            t,
+            rm,
+        )
+        .changed()
         {
             *should_save = true;
         }
 
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             let testing = matches!(self.waha_test_state, WahaTestState::Testing);
-            let test_btn =
-                egui::Button::new(RichText::new("Tes Koneksi WAHA").color(p.ink)).fill(p.subtle);
-            if ui.add_enabled(!testing, test_btn).clicked() {
+            let btn_lbl = if testing {
+                "Memeriksa\u{2026}"
+            } else {
+                "Tes Koneksi WAHA"
+            };
+            if UxButton::secondary(btn_lbl)
+                .icon(UxIcon::Refresh)
+                .busy(testing)
+                .min_size(Vec2::new(150.0, 32.0))
+                .show(ui, t)
+                .clicked()
+            {
                 *should_save = true;
                 *trigger_waha_test = true;
             }
             match &self.waha_test_state {
                 WahaTestState::Idle => {}
                 WahaTestState::Testing => {
-                    ui.label(
-                        RichText::new("Memeriksa koneksi ke server WAHA...")
-                            .size(12.0)
-                            .color(p.muted),
-                    );
+                    ui.label(regular(
+                        "Memeriksa koneksi ke server WAHA\u{2026}",
+                        12.0,
+                        t.ink_2,
+                    ));
                 }
                 WahaTestState::Ok(msg) => {
                     egui::Frame::new()
-                        .fill(p.ready_bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(8, 4))
+                        .fill(t.mint_bg)
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(10, 6))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(msg).size(12.0).color(p.ready_fg));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (ic_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                paint_icon(ui.painter(), ic_r, UxIcon::Check, t.mint_fg);
+                                ui.label(t.semibold(msg, 11.5, t.mint_fg));
+                            });
                         });
                 }
                 WahaTestState::Err(err) => {
                     egui::Frame::new()
-                        .fill(p.err_bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(8, 4))
+                        .fill(t.danger_bg)
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(10, 6))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(err).size(12.0).color(p.err_fg));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (ic_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                paint_icon(ui.painter(), ic_r, UxIcon::AlertCircle, t.danger_fg);
+                                ui.label(t.semibold(err, 11.5, t.danger_fg));
+                            });
                         });
                 }
             }
         });
 
-        ui.add_space(8.0);
-        ui.separator();
+        ui.add_space(12.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(10.0);
+
+        ui.label(t.semibold("Daftar Guru", 13.0, t.ink));
+        ui.label(regular(
+            "Simpan kontak Guru dan kata kunci siswa atau kelas agar penerima otomatis terpilih saat mengirim resit yuran.",
+            11.5,
+            t.ink_2,
+        ));
         ui.add_space(6.0);
-        ui.label(RichText::new("Daftar Guru").strong().color(p.ink));
-        ui.label(
-            RichText::new(
-                "Simpan kontak Guru dan kata kunci nama siswa atau kelas agar Guru penerima otomatis terpilih saat mengirim resit yuran.",
-            )
-            .size(11.5)
-            .color(p.muted),
-        );
-        ui.add_space(4.0);
 
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(7.0, 6.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_teacher_name)
-                    .desired_width(140.0)
+                    .desired_width(142.0)
                     .hint_text("Nama Guru"),
             );
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_teacher_phone)
+                    .font(mono_font(12.0))
                     .desired_width(155.0)
                     .hint_text("No. WA / Chat ID"),
             );
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_teacher_keywords)
-                    .desired_width(175.0)
+                    .desired_width(170.0)
                     .hint_text("Siswa / Kelas (opsional)"),
             );
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Tambah Guru").strong().color(p.accent_fg))
-                        .fill(p.accent),
-                )
+            if UxButton::primary("Tambah Guru")
+                .icon(UxIcon::UserPlus)
+                .min_size(Vec2::new(118.0, 30.0))
+                .corner_radius(9)
+                .show(ui, t)
                 .clicked()
             {
                 let name = self.new_teacher_name.trim().to_string();
@@ -2870,96 +3349,101 @@ impl ResitRapihApp {
         });
 
         if !self.new_teacher_phone.trim().is_empty() {
+            ui.add_space(3.0);
             match normalize_wa_chat_id(&self.new_teacher_phone) {
                 Ok((_, jid)) => {
-                    ui.label(
-                        RichText::new(format!("Chat ID WAHA valid: {jid}"))
-                            .size(11.0)
-                            .color(p.ready_fg),
-                    );
+                    ui.label(regular(
+                        format!("Chat ID WAHA valid: {jid}"),
+                        11.0,
+                        t.mint_fg,
+                    ));
                 }
                 Err(err) => {
-                    ui.label(RichText::new(err).size(11.0).color(p.err_fg));
+                    ui.label(regular(err, 11.0, t.danger_fg));
                 }
             }
         } else if let Some(err) = &self.new_teacher_error {
-            ui.label(RichText::new(err).size(11.0).color(p.err_fg));
+            ui.add_space(3.0);
+            ui.label(regular(err, 11.0, t.danger_fg));
         }
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         if self.config.teachers.is_empty() {
             egui::Frame::new()
-                .fill(p.subtle)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(10, 8))
+                .fill(t.surface_2)
+                .stroke(Stroke::new(1.0_f32, t.line))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(
-                            "Belum ada kontak Guru tersimpan. Tambahkan kontak Guru di atas.",
-                        )
-                        .size(12.0)
-                        .color(p.muted),
-                    );
+                    ui.label(regular(
+                        "Belum ada kontak Guru tersimpan. Tambahkan kontak Guru di atas.",
+                        12.0,
+                        t.ink_2,
+                    ));
                 });
         } else {
             let mut remove_teacher_idx = None;
             egui::Frame::new()
-                .fill(p.subtle)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::same(8))
+                .fill(t.surface_2)
+                .stroke(Stroke::new(1.0_f32, t.line))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    egui::Grid::new("teachers_list_grid")
-                        .num_columns(4)
-                        .spacing([14.0, 5.0])
-                        .striped(true)
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Nama Guru")
-                                    .strong()
-                                    .size(11.5)
-                                    .color(p.muted),
-                            );
-                            ui.label(
-                                RichText::new("No. WA / Chat ID")
-                                    .strong()
-                                    .size(11.5)
-                                    .color(p.muted),
-                            );
-                            ui.label(
-                                RichText::new("Kata Kunci Siswa/Kelas")
-                                    .strong()
-                                    .size(11.5)
-                                    .color(p.muted),
-                            );
-                            ui.label(RichText::new("Aksi").strong().size(11.5).color(p.muted));
-                            ui.end_row();
+                    for (idx, teacher) in self.config.teachers.iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(4.0);
+                            paint_hairline(ui, t.line);
+                            ui.add_space(4.0);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            // #430 Colored Initials Avatar
+                            let (av_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                            paint_avatar(ui.painter(), av_r.center(), 14.0, &teacher.name, t);
 
-                            for (idx, teacher) in self.config.teachers.iter().enumerate() {
-                                ui.label(RichText::new(&teacher.name).size(12.0).color(p.ink));
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(t.semibold(&teacher.name, 12.5, t.ink));
                                 let normalized_hint = normalize_wa_chat_id(&teacher.phone)
                                     .map(|(_, jid)| jid)
                                     .unwrap_or_else(|_| teacher.phone.clone());
-                                ui.label(
-                                    RichText::new(&teacher.phone)
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(p.ink),
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(mono(&teacher.phone, 11.0, t.ink_2))
+                                        .on_hover_text(normalized_hint);
+                                    if !teacher.student_keywords.trim().is_empty() {
+                                        egui::Frame::new()
+                                            .fill(t.surface_3)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(6, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(regular(
+                                                    teacher.student_keywords.trim(),
+                                                    10.5,
+                                                    t.ink_2,
+                                                ));
+                                            });
+                                    }
+                                });
+                            });
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ux_icon_button(
+                                    ui,
+                                    UxIcon::Trash,
+                                    26.0,
+                                    true,
+                                    "Hapus kontak Guru",
+                                    t,
                                 )
-                                .on_hover_text(normalized_hint);
-                                let kw_disp = if teacher.student_keywords.trim().is_empty() {
-                                    "-"
-                                } else {
-                                    teacher.student_keywords.as_str()
-                                };
-                                ui.label(RichText::new(kw_disp).size(11.5).color(p.muted));
-                                if ui.small_button("Hapus").clicked() {
+                                .clicked()
+                                {
                                     remove_teacher_idx = Some(idx);
                                 }
-                                ui.end_row();
-                            }
+                            });
                         });
+                    }
                 });
             if let Some(i) = remove_teacher_idx {
                 self.config.teachers.remove(i);
@@ -2967,26 +3451,29 @@ impl ResitRapihApp {
             }
         }
 
-        ui.add_space(8.0);
-        egui::CollapsingHeader::new(RichText::new("Template Pesan WAHA").strong().color(p.ink))
+        ui.add_space(10.0);
+        egui::CollapsingHeader::new(t.semibold("Template Pesan WAHA", 12.5, t.ink))
             .default_open(false)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(
-                            "Variabel: {guru}, {student}, {date}, {amount}, {vendor}, {invoice}, {category}, {filename}",
-                        )
-                        .size(11.0)
-                        .color(p.muted),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Reset Default").clicked() {
+                    ui.label(regular(
+                        "Variabel: {guru}, {student}, {date}, {amount}, {vendor}, {invoice}, {category}, {filename}",
+                        11.0,
+                        t.ink_3,
+                    ));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if UxButton::secondary("Reset Default")
+                            .min_size(Vec2::new(96.0, 24.0))
+                            .show(ui, t)
+                            .clicked()
+                        {
                             self.config.waha.caption_template =
                                 DEFAULT_WAHA_CAPTION_TEMPLATE.to_string();
                             *should_save = true;
                         }
                     });
                 });
+                ui.add_space(4.0);
                 if ui
                     .add(
                         egui::TextEdit::multiline(&mut self.config.waha.caption_template)
@@ -3000,8 +3487,7 @@ impl ResitRapihApp {
             });
     }
 
-    fn render_waha_send_modal(&mut self, ctx: &egui::Context, p: Palette) {
-        let mut open = self.waha_modal.open;
+    fn render_waha_send_modal(&mut self, ctx: &egui::Context, t: &UxTokens) {
         let mut close_clicked = false;
         let mut open_waha_settings = false;
         let mut trigger_send = false;
@@ -3010,454 +3496,378 @@ impl ResitRapihApp {
         let waha_configured = !self.config.waha.base_url.trim().is_empty();
         let teachers_snapshot = self.config.teachers.clone();
         let caption_tpl = self.config.waha.caption_template.clone();
-        let screen_center = ctx.screen_rect().center();
-        let entries_max_h = (ctx.screen_rect().height() * 0.27).clamp(125.0, 200.0);
+        let rm = self.config.reduced_motion;
+        let entries_max_h = (ctx.screen_rect().height() * 0.28).clamp(135.0, 225.0);
+        let sending = self.waha_modal.sending_in_progress;
+        let picker_was_open = self.waha_modal.open_picker_id.is_some();
 
-        egui::Window::new("Kirim Resit Yuran ke Guru via WAHA")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(screen_center)
-            .default_width(650.0)
-            .show(ctx, |ui| {
-                if !waha_configured {
-                    egui::Frame::new()
-                        .fill(p.review_bg)
-                        .stroke(Stroke::new(1.0_f32, p.review_fg.linear_multiply(0.5)))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(
-                                        "Server WAHA belum diatur. Atur URL server WAHA dan Daftar Guru terlebih dahulu.",
-                                    )
-                                    .size(12.5)
-                                    .color(p.review_fg),
-                                );
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Buka Pengaturan WAHA & Guru")
-                                                .strong()
-                                                .color(p.accent_fg),
-                                        )
-                                        .fill(p.accent),
-                                    )
-                                    .clicked()
-                                {
-                                    open_waha_settings = true;
-                                }
-                            });
-                        });
-                    ui.add_space(8.0);
-                }
+        let modal_cfg = UxModalConfig {
+            id: "waha_send_modal",
+            title: "Kirim Resit Yuran ke Guru via WAHA",
+            subtitle: "Pilih guru penerima dan periksa pesan sebelum mengirim resit",
+            icon: UxIcon::Send,
+            width: 670.0,
+            closable: !sending,
+            suppress_backdrop_close: picker_was_open,
+        };
 
-                ui.label(
-                    RichText::new("Daftar Resit Siap Dikirim")
-                        .strong()
-                        .size(13.0)
-                        .color(p.ink),
-                );
-                ui.add_space(4.0);
-
-                let sending = self.waha_modal.sending_in_progress;
-                if self.waha_modal.active_entry_idx >= self.waha_modal.entries.len()
-                    && !self.waha_modal.entries.is_empty()
-                {
-                    self.waha_modal.active_entry_idx = 0;
-                }
-
-                egui::ScrollArea::vertical()
-                    .id_salt("waha_entries_scroll")
-                    .max_height(entries_max_h)
+        let (backdrop_or_x_closed, ()) = ux_modal(ctx, &modal_cfg, t, rm, |ui| {
+            if !waha_configured {
+                egui::Frame::new()
+                    .fill(t.warn_bg)
+                    .stroke(Stroke::new(1.0_f32, t.warn_dot))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(Margin::symmetric(12, 9))
                     .show(ui, |ui| {
-                        for (idx, entry) in self.waha_modal.entries.iter_mut().enumerate() {
-                            let is_active = self.waha_modal.active_entry_idx == idx;
-                            let card_bg = if is_active { p.subtle } else { p.surface };
-                            let card_stroke = if is_active { p.accent } else { p.border };
+                        ui.horizontal_wrapped(|ui| {
+                            let (ic_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            paint_icon(ui.painter(), ic_r, UxIcon::AlertTriangle, t.warn_fg);
+                            ui.label(regular(
+                                "Server WAHA belum diatur. Atur URL server WAHA dan Daftar Guru terlebih dahulu.",
+                                12.0,
+                                t.warn_fg,
+                            ));
+                            if UxButton::primary("Buka Pengaturan WAHA & Guru")
+                                .min_size(Vec2::new(0.0, 28.0))
+                                .corner_radius(8)
+                                .show(ui, t)
+                                .clicked()
+                            {
+                                open_waha_settings = true;
+                            }
+                        });
+                    });
+                ui.add_space(10.0);
+            }
 
-                            egui::Frame::new()
-                                .fill(card_bg)
-                                .stroke(Stroke::new(1.0_f32, card_stroke))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(10, 8))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let can_toggle = !sending
-                                            && !matches!(entry.send_state, WahaItemSendState::Sent(_));
-                                        ui.add_enabled(
-                                            can_toggle,
-                                            egui::Checkbox::without_text(&mut entry.selected),
-                                        );
-                                        if ui
-                                            .selectable_label(
-                                                is_active,
-                                                RichText::new(&entry.filename)
-                                                    .strong()
-                                                    .monospace()
-                                                    .size(12.0)
-                                                    .color(p.ink),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.waha_modal.active_entry_idx = idx;
-                                        }
+            ui.label(t.semibold("Daftar Resit Siap Dikirim", 13.0, t.ink));
+            ui.add_space(6.0);
 
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| match &entry.send_state {
-                                                WahaItemSendState::Pending => {}
-                                                WahaItemSendState::Sending => {
-                                                    ui.label(
-                                                        RichText::new("Mengirim...")
-                                                            .size(11.5)
-                                                            .color(p.done_fg),
-                                                    );
-                                                }
-                                                WahaItemSendState::Sent(info) => {
-                                                    egui::Frame::new()
-                                                        .fill(p.ready_bg)
-                                                        .corner_radius(CornerRadius::same(8))
-                                                        .inner_margin(Margin::symmetric(6, 2))
-                                                        .show(ui, |ui| {
-                                                            ui.label(
-                                                                RichText::new("Terkirim")
-                                                                    .strong()
-                                                                    .size(11.0)
-                                                                    .color(p.ready_fg),
-                                                            )
-                                                            .on_hover_text(info);
-                                                        });
-                                                }
-                                                WahaItemSendState::Failed(err) => {
-                                                    egui::Frame::new()
-                                                        .fill(p.err_bg)
-                                                        .corner_radius(CornerRadius::same(8))
-                                                        .inner_margin(Margin::symmetric(6, 2))
-                                                        .show(ui, |ui| {
-                                                            ui.label(
-                                                                RichText::new("Gagal")
-                                                                    .strong()
-                                                                    .size(11.0)
-                                                                    .color(p.err_fg),
-                                                            )
-                                                            .on_hover_text(err);
-                                                        });
-                                                }
-                                            },
-                                        );
-                                    });
+            if self.waha_modal.active_entry_idx >= self.waha_modal.entries.len()
+                && !self.waha_modal.entries.is_empty()
+            {
+                self.waha_modal.active_entry_idx = 0;
+            }
 
-                                    ui.add_space(4.0);
-                                    let student_disp = if entry.parsed.student_name.trim().is_empty()
-                                    {
-                                        "-"
-                                    } else {
-                                        entry.parsed.student_name.as_str()
-                                    };
-                                    let amount_disp = if entry.parsed.amount.trim().is_empty() {
-                                        "-"
-                                    } else {
-                                        entry.parsed.amount.as_str()
-                                    };
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Siswa: {student_disp}  |  Jumlah: {amount_disp}"
-                                            ))
-                                            .size(11.5)
-                                            .color(p.muted),
-                                        );
-                                    });
+            let open_picker_id = &mut self.waha_modal.open_picker_id;
+            let picker_search = &mut self.waha_modal.picker_search;
+            let active_entry_idx = &mut self.waha_modal.active_entry_idx;
 
-                                    ui.add_space(4.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(
-                                            RichText::new("Guru Penerima:")
-                                                .size(12.0)
-                                                .color(p.muted),
-                                        );
-                                        let selected_text = match entry.teacher_idx {
+            egui::ScrollArea::vertical()
+                .id_salt("waha_entries_scroll")
+                .max_height(entries_max_h)
+                .show(ui, |ui| {
+                    for (idx, entry) in self.waha_modal.entries.iter_mut().enumerate() {
+                        let is_active = *active_entry_idx == idx;
+                        let card_bg = if is_active { t.surface_2 } else { t.surface };
+                        let card_stroke = if is_active { t.accent } else { t.line };
+
+                        egui::Frame::new()
+                            .fill(card_bg)
+                            .stroke(Stroke::new(if is_active { 1.3_f32 } else { 1.0_f32 }, card_stroke))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let can_toggle = !sending
+                                        && !matches!(entry.send_state, WahaItemSendState::Sent(_));
+                                    ux_checkbox(ui, &mut entry.selected, can_toggle, t, rm);
+                                    ux_file_type_badge(ui, &entry.filename, t);
+
+                                    let fname_resp = ui.add(
+                                        egui::Label::new(mono(&entry.filename, 12.0, t.ink))
+                                            .sense(Sense::click()),
+                                    );
+                                    if fname_resp.clicked() {
+                                        *active_entry_idx = idx;
+                                    }
+
+                                    ui.with_layout(
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| match &entry.send_state {
+                                            WahaItemSendState::Pending => {}
+                                            WahaItemSendState::Sending => {
+                                                ux_status_pill(ui, "Mengirim\u{2026}", t.info_fg, t.info_bg, t.info_dot, t);
+                                            }
+                                            WahaItemSendState::Sent(info) => {
+                                                ux_status_pill(ui, "Terkirim", t.mint_fg, t.mint_bg, t.mint_dot, t)
+                                                .on_hover_text(info);
+                                            }
+                                            WahaItemSendState::Failed(err) => {
+                                                ux_status_pill(ui, "Gagal", t.danger_fg, t.danger_bg, t.danger_dot, t)
+                                                .on_hover_text(err);
+                                            }
+                                        },
+                                    );
+                                });
+
+                                ui.add_space(6.0);
+                                let student_disp = if entry.parsed.student_name.trim().is_empty() {
+                                    "-"
+                                } else {
+                                    entry.parsed.student_name.as_str()
+                                };
+                                let amount_disp = if entry.parsed.amount.trim().is_empty() {
+                                    "-"
+                                } else {
+                                    entry.parsed.amount.as_str()
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(regular("Siswa:", 11.5, t.ink_3));
+                                    ui.label(t.semibold(student_disp, 11.5, t.ink));
+                                    ui.label(regular("·", 11.5, t.ink_3));
+                                    ui.label(regular("Jumlah:", 11.5, t.ink_3));
+                                    ui.label(mono(amount_disp, 11.5, t.accent));
+                                });
+
+                                ui.add_space(7.0);
+                                ui.label(t.semibold("Guru Penerima", 11.5, t.ink_2));
+                                ui.add_space(3.0);
+
+                                // #430 Searchable Guru Picker with Colored Avatar
+                                let picker_out = ux_teacher_picker(
+                                    ui,
+                                    format!("waha_teacher_picker_{}", entry.item_id),
+                                    &teachers_snapshot,
+                                    &mut entry.teacher_idx,
+                                    open_picker_id,
+                                    picker_search,
+                                    !sending,
+                                    t,
+                                );
+                                if picker_out.changed {
+                                    *active_entry_idx = idx;
+                                    if !entry.caption_edited {
+                                        let guru_name = match entry.teacher_idx {
                                             Some(t_idx) => teachers_snapshot
                                                 .get(t_idx)
-                                                .map(|t| format!("{} ({})", t.name, t.phone))
-                                                .unwrap_or_else(|| {
-                                                    "Input Nomor Manual...".to_string()
-                                                }),
-                                            None => "Input Nomor Manual...".to_string(),
+                                                .map(|tc| tc.name.as_str())
+                                                .unwrap_or(""),
+                                            None => entry.manual_name.as_str(),
                                         };
+                                        entry.caption = render_waha_caption(
+                                            &caption_tpl,
+                                            guru_name,
+                                            &entry.parsed,
+                                            &entry.filename,
+                                        );
+                                    }
+                                }
 
-                                        let mut teacher_changed = false;
-                                        ui.add_enabled_ui(!sending, |ui| {
-                                            egui::ComboBox::from_id_salt(format!(
-                                                "waha_teacher_combo_{}",
-                                                entry.item_id
-                                            ))
-                                            .selected_text(selected_text)
-                                            .width(280.0)
-                                            .show_ui(ui, |ui| {
-                                                for (t_idx, teacher) in
-                                                    teachers_snapshot.iter().enumerate()
-                                                {
-                                                    let lbl = format!(
-                                                        "{} ({})",
-                                                        teacher.name, teacher.phone
-                                                    );
-                                                    if ui
-                                                        .selectable_label(
-                                                            entry.teacher_idx == Some(t_idx),
-                                                            lbl,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        entry.teacher_idx = Some(t_idx);
-                                                        self.waha_modal.active_entry_idx = idx;
-                                                        teacher_changed = true;
-                                                    }
-                                                }
-                                                if ui
-                                                    .selectable_label(
-                                                        entry.teacher_idx.is_none(),
-                                                        "Input Nomor Manual...",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    entry.teacher_idx = None;
-                                                    self.waha_modal.active_entry_idx = idx;
-                                                    teacher_changed = true;
-                                                }
-                                            });
-                                        });
-
-                                        if teacher_changed && !entry.caption_edited {
-                                            let guru_name = match entry.teacher_idx {
-                                                Some(t_idx) => teachers_snapshot
-                                                    .get(t_idx)
-                                                    .map(|t| t.name.as_str())
-                                                    .unwrap_or(""),
-                                                None => entry.manual_name.as_str(),
-                                            };
+                                if entry.teacher_idx.is_none() {
+                                    ui.add_space(6.0);
+                                    let phone_valid =
+                                        normalize_wa_chat_id(&entry.manual_phone).is_ok();
+                                    let can_save_teacher = !sending
+                                        && !entry.manual_name.trim().is_empty()
+                                        && phone_valid;
+                                    ui.horizontal_wrapped(|ui| {
+                                        let name_resp = ui.add_enabled(
+                                            !sending,
+                                            egui::TextEdit::singleline(&mut entry.manual_name)
+                                                .desired_width(165.0)
+                                                .hint_text("Nama Guru (opsional)"),
+                                        );
+                                        if name_resp.changed() && !entry.caption_edited {
                                             entry.caption = render_waha_caption(
                                                 &caption_tpl,
-                                                guru_name,
+                                                &entry.manual_name,
                                                 &entry.parsed,
                                                 &entry.filename,
                                             );
                                         }
+                                        ui.add_enabled(
+                                            !sending,
+                                            egui::TextEdit::singleline(&mut entry.manual_phone)
+                                                .font(mono_font(12.0))
+                                                .desired_width(205.0)
+                                                .hint_text(
+                                                    "No. WA / Chat ID (0812\u{2026} / 6012\u{2026})",
+                                                ),
+                                        );
+                                        if UxButton::secondary("Simpan Guru")
+                                            .icon(UxIcon::UserPlus)
+                                            .enabled(can_save_teacher)
+                                            .min_size(Vec2::new(112.0, 28.0))
+                                            .show(ui, t)
+                                            .on_hover_text(
+                                                "Simpan nama dan nomor ini ke Daftar Guru",
+                                            )
+                                            .clicked()
+                                        {
+                                            save_manual_teacher_for_entry = Some((
+                                                idx,
+                                                TeacherContact {
+                                                    name: entry.manual_name.trim().to_string(),
+                                                    phone: entry.manual_phone.trim().to_string(),
+                                                    student_keywords: entry
+                                                        .parsed
+                                                        .student_name
+                                                        .trim()
+                                                        .to_string(),
+                                                },
+                                            ));
+                                        }
                                     });
-
-                                    if entry.teacher_idx.is_none() {
-                                        ui.add_space(4.0);
-                                        let phone_valid =
-                                            normalize_wa_chat_id(&entry.manual_phone).is_ok();
-                                        let can_save_teacher = !sending
-                                            && !entry.manual_name.trim().is_empty()
-                                            && phone_valid;
-                                        ui.horizontal_wrapped(|ui| {
-                                            let name_resp = ui.add_enabled(
-                                                !sending,
-                                                egui::TextEdit::singleline(&mut entry.manual_name)
-                                                    .desired_width(155.0)
-                                                    .hint_text("Nama Guru (opsional)"),
-                                            );
-                                            if name_resp.changed() && !entry.caption_edited {
-                                                entry.caption = render_waha_caption(
-                                                    &caption_tpl,
-                                                    &entry.manual_name,
-                                                    &entry.parsed,
-                                                    &entry.filename,
-                                                );
-                                            }
-                                            ui.add_enabled(
-                                                !sending,
-                                                egui::TextEdit::singleline(&mut entry.manual_phone)
-                                                    .desired_width(195.0)
-                                                    .hint_text("No. WA / Chat ID (0812... / 6012...)"),
-                                            );
-                                            if ui
-                                                .add_enabled(
-                                                    can_save_teacher,
-                                                    egui::Button::new("Simpan Guru").small(),
-                                                )
-                                                .on_hover_text(
-                                                    "Simpan nama dan nomor ini ke Daftar Guru",
-                                                )
-                                                .clicked()
-                                            {
-                                                save_manual_teacher_for_entry = Some((
-                                                    idx,
-                                                    TeacherContact {
-                                                        name: entry.manual_name.trim().to_string(),
-                                                        phone: entry
-                                                            .manual_phone
-                                                            .trim()
-                                                            .to_string(),
-                                                        student_keywords: entry
-                                                            .parsed
-                                                            .student_name
-                                                            .trim()
-                                                            .to_string(),
-                                                    },
+                                    if !entry.manual_phone.trim().is_empty() {
+                                        ui.add_space(3.0);
+                                        match normalize_wa_chat_id(&entry.manual_phone) {
+                                            Ok((_, jid)) => {
+                                                ui.label(regular(
+                                                    format!("Tujuan WAHA: {jid}"),
+                                                    11.0,
+                                                    t.mint_fg,
                                                 ));
                                             }
-                                        });
-                                        if !entry.manual_phone.trim().is_empty() {
-                                            match normalize_wa_chat_id(&entry.manual_phone) {
-                                                Ok((_, jid)) => {
-                                                    ui.label(
-                                                        RichText::new(format!("Tujuan WAHA: {jid}"))
-                                                            .size(11.0)
-                                                            .color(p.ready_fg),
-                                                    );
-                                                }
-                                                Err(err) => {
-                                                    ui.label(
-                                                        RichText::new(err)
-                                                            .size(11.0)
-                                                            .color(p.err_fg),
-                                                    );
-                                                }
+                                            Err(err) => {
+                                                ui.label(regular(err, 11.0, t.danger_fg));
                                             }
                                         }
                                     }
-                                });
-                            ui.add_space(6.0);
-                        }
-                    });
-
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                if let Some(active) = self
-                    .waha_modal
-                    .entries
-                    .get_mut(self.waha_modal.active_entry_idx)
-                {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Preview Pesan WhatsApp: {}", active.filename))
-                                .strong()
-                                .size(12.5)
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(!sending, egui::Button::new("Reset Pesan").small())
-                                .clicked()
-                            {
-                                let guru_name = match active.teacher_idx {
-                                    Some(t_idx) => teachers_snapshot
-                                        .get(t_idx)
-                                        .map(|t| t.name.as_str())
-                                        .unwrap_or(""),
-                                    None => active.manual_name.as_str(),
-                                };
-                                active.caption = render_waha_caption(
-                                    &caption_tpl,
-                                    guru_name,
-                                    &active.parsed,
-                                    &active.filename,
-                                );
-                                active.caption_edited = false;
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                    let edit_resp = ui.add_enabled(
-                        !sending,
-                        egui::TextEdit::multiline(&mut active.caption)
-                            .desired_rows(6)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if edit_resp.changed() {
-                        active.caption_edited = true;
-                    }
-                }
-
-                if self.waha_modal.sending_in_progress {
-                    ui.add_space(8.0);
-                    let frac = if self.waha_modal.sending_total == 0 {
-                        0.0
-                    } else {
-                        (self.waha_modal.sending_done as f32
-                            / self.waha_modal.sending_total as f32)
-                            .clamp(0.0, 1.0)
-                    };
-                    ui.label(
-                        RichText::new(&self.waha_modal.sending_label)
-                            .size(12.0)
-                            .color(p.ink),
-                    );
-                    ui.add(
-                        egui::ProgressBar::new(frac)
-                            .fill(p.accent)
-                            .desired_height(6.0),
-                    );
-                } else if let Some((is_ok, msg)) = &self.waha_modal.summary_msg {
-                    ui.add_space(8.0);
-                    let (fg, bg) = if *is_ok {
-                        (p.ready_fg, p.ready_bg)
-                    } else {
-                        (p.err_fg, p.err_bg)
-                    };
-                    egui::Frame::new()
-                        .fill(bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(msg).size(12.0).color(fg));
-                        });
-                }
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                let selected_count = self
-                    .waha_modal
-                    .entries
-                    .iter()
-                    .filter(|e| e.selected)
-                    .count();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let send_label = format!("Kirim via WAHA ({selected_count} Resit)");
-                    let send_btn =
-                        egui::Button::new(RichText::new(send_label).strong().color(p.accent_fg))
-                            .fill(p.accent)
-                            .min_size(Vec2::new(175.0, 30.0));
-                    if ui
-                        .add_enabled(waha_configured && !sending && selected_count > 0, send_btn)
-                        .clicked()
-                    {
-                        trigger_send = true;
-                    }
-
-                    let close_label = if selected_count == 0
-                        && self
-                            .waha_modal
-                            .entries
-                            .iter()
-                            .any(|e| matches!(e.send_state, WahaItemSendState::Sent(_)))
-                    {
-                        "Selesai"
-                    } else {
-                        "Nanti Saja"
-                    };
-                    if ui
-                        .add_enabled(
-                            !sending,
-                            egui::Button::new(RichText::new(close_label).color(p.ink))
-                                .min_size(Vec2::new(100.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        close_clicked = true;
+                                }
+                            });
+                        ui.add_space(6.0);
                     }
                 });
+
+            ui.add_space(10.0);
+            paint_hairline(ui, t.line);
+            ui.add_space(10.0);
+
+            if let Some(active) = self
+                .waha_modal
+                .entries
+                .get_mut(self.waha_modal.active_entry_idx)
+            {
+                ui.horizontal(|ui| {
+                    ui.label(t.semibold("Preview Pesan WhatsApp", 12.5, t.ink));
+                    ui.label(mono(&active.filename, 11.5, t.ink_3));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if UxButton::secondary("Reset Pesan")
+                            .icon(UxIcon::Refresh)
+                            .enabled(!sending)
+                            .min_size(Vec2::new(104.0, 26.0))
+                            .show(ui, t)
+                            .clicked()
+                        {
+                            let guru_name = match active.teacher_idx {
+                                Some(t_idx) => teachers_snapshot
+                                    .get(t_idx)
+                                    .map(|tc| tc.name.as_str())
+                                    .unwrap_or(""),
+                                None => active.manual_name.as_str(),
+                            };
+                            active.caption = render_waha_caption(
+                                &caption_tpl,
+                                guru_name,
+                                &active.parsed,
+                                &active.filename,
+                            );
+                            active.caption_edited = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let edit_resp = ui.add_enabled(
+                    !sending,
+                    egui::TextEdit::multiline(&mut active.caption)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY),
+                );
+                if edit_resp.changed() {
+                    active.caption_edited = true;
+                }
+            }
+
+            if self.waha_modal.sending_in_progress {
+                ui.add_space(8.0);
+                let frac = if self.waha_modal.sending_total == 0 {
+                    0.0
+                } else {
+                    (self.waha_modal.sending_done as f32 / self.waha_modal.sending_total as f32)
+                        .clamp(0.0, 1.0)
+                };
+                ui.label(regular(&self.waha_modal.sending_label, 12.0, t.ink));
+                ui.add_space(4.0);
+                let bar_w = ui.available_width();
+                let (bar_r, _) = ui.allocate_exact_size(Vec2::new(bar_w, 6.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(bar_r, CornerRadius::same(3), t.surface_3);
+                ui.painter().rect_filled(
+                    Rect::from_min_size(bar_r.min, Vec2::new((bar_w * frac).max(8.0), 6.0)),
+                    CornerRadius::same(3),
+                    t.accent,
+                );
+            } else if let Some((is_ok, msg)) = &self.waha_modal.summary_msg {
+                ui.add_space(8.0);
+                let (fg, bg) = if *is_ok {
+                    (t.mint_fg, t.mint_bg)
+                } else {
+                    (t.danger_fg, t.danger_bg)
+                };
+                egui::Frame::new()
+                    .fill(bg)
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.label(t.semibold(msg, 12.0, fg));
+                    });
+            }
+
+            ui.add_space(12.0);
+            paint_hairline(ui, t.line);
+            ui.add_space(12.0);
+
+            let selected_count = self
+                .waha_modal
+                .entries
+                .iter()
+                .filter(|e| e.selected)
+                .count();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let send_label = if sending {
+                    "Mengirim\u{2026}".to_string()
+                } else {
+                    format!("Kirim via WAHA ({selected_count} Resit)")
+                };
+                if UxButton::primary(&send_label)
+                    .icon(UxIcon::Send)
+                    .busy(sending)
+                    .enabled(waha_configured && !sending && selected_count > 0)
+                    .min_size(Vec2::new(194.0, 34.0))
+                    .corner_radius(10)
+                    .show(ui, t)
+                    .clicked()
+                {
+                    trigger_send = true;
+                }
+
+                let close_label = if selected_count == 0
+                    && self
+                        .waha_modal
+                        .entries
+                        .iter()
+                        .any(|e| matches!(e.send_state, WahaItemSendState::Sent(_)))
+                {
+                    "Selesai"
+                } else {
+                    "Nanti Saja"
+                };
+                if UxButton::secondary(close_label)
+                    .enabled(!sending)
+                    .min_size(Vec2::new(108.0, 34.0))
+                    .corner_radius(10)
+                    .show(ui, t)
+                    .clicked()
+                {
+                    close_clicked = true;
+                }
             });
+        });
 
         if let Some((entry_idx, contact)) = save_manual_teacher_for_entry {
             let new_t_idx = self.config.teachers.len();
@@ -3476,8 +3886,9 @@ impl ResitRapihApp {
                 }
             }
         }
-        if !self.waha_modal.sending_in_progress {
-            self.waha_modal.open = open && !close_clicked;
+        if !self.waha_modal.sending_in_progress && (backdrop_or_x_closed || close_clicked) {
+            self.waha_modal.open = false;
+            self.waha_modal.open_picker_id = None;
         }
         if open_waha_settings {
             self.settings_tab = SettingsTab::WahaAndTeachers;
@@ -3497,39 +3908,25 @@ impl eframe::App for ResitRapihApp {
             || self.waha_modal.sending_in_progress
             || matches!(self.waha_test_state, WahaTestState::Testing)
         {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 }
 
-fn paint_brand_icon(painter: &egui::Painter, rect: egui::Rect, p: Palette) {
-    let radius = (rect.width() * 0.22).round() as u8;
-    painter.rect_filled(rect, CornerRadius::same(radius), p.accent);
-
-    let inner = rect.shrink(rect.width() * 0.22);
-    painter.rect_filled(inner, CornerRadius::same(2), p.accent_fg);
-
-    let line_h = (rect.height() * 0.08).max(1.5);
-    for (idx, width_ratio) in [(0, 0.55_f32), (1, 0.72_f32), (2, 0.45_f32)] {
-        let y = inner.top() + inner.height() * (0.26 + idx as f32 * 0.24);
-        let x1 = inner.left() + inner.width() * 0.14;
-        let x2 = x1 + inner.width() * width_ratio;
-        painter.line_segment(
-            [egui::pos2(x1, y), egui::pos2(x2, y)],
-            Stroke::new(line_h, p.accent),
-        );
-    }
-}
-
-fn shorten_path(path: &Path, max_chars: usize) -> String {
-    let s = path.display().to_string();
-    let count = s.chars().count();
+fn folder_badge_name(path: &Path, max_chars: usize) -> String {
+    let base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| path.display().to_string());
+    let count = base.chars().count();
     if count <= max_chars {
-        return s;
+        return base;
     }
-    let tail: String = s
+    let tail: String = base
         .chars()
-        .skip(count.saturating_sub(max_chars - 3))
+        .skip(count.saturating_sub(max_chars.saturating_sub(1)))
         .collect();
-    format!("...{tail}")
+    format!("\u{2026}{tail}")
 }

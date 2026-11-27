@@ -106,6 +106,7 @@ pub struct TeacherContact {
 pub struct AppConfig {
     pub template: String,
     pub theme: ThemeMode,
+    pub reduced_motion: bool,
     pub ocr_mode: OcrMode,
     pub ai_provider: AiProvider,
     pub ai_endpoint: String,
@@ -123,6 +124,7 @@ impl Default for AppConfig {
         Self {
             template: DEFAULT_TEMPLATE.to_string(),
             theme: ThemeMode::Light,
+            reduced_motion: false,
             ocr_mode: OcrMode::OfflineOnly,
             ai_provider: AiProvider::Gemini,
             ai_endpoint: DEFAULT_GEMINI_ENDPOINT.to_string(),
