@@ -12,9 +12,13 @@ Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk
 | --- | --- |
 | ![Kirim Resit via WAHA](docs/resit-rapih-waha-send.png) | ![Pengaturan WAHA dan Guru](docs/resit-rapih-waha-settings.png) |
 
-| Tema Gelap (Meja Malam) | Halaman Awal Dropzone |
+| Tema Gelap (Meja Malam) | Pengaturan Folder & Arsip |
 | --- | --- |
-| ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) | ![Halaman Dropzone](docs/resit-rapih-empty.png) |
+| ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) | ![Pengaturan Folder dan Arsip](docs/resit-rapih-folders.png) |
+
+| Pengaturan OCR & AI Vision | Halaman Awal Dropzone |
+| --- | --- |
+| ![Pengaturan OCR dan AI Vision](docs/resit-rapih-settings.png) | ![Halaman Dropzone](docs/resit-rapih-empty.png) |
 
 ## Fitur Utama
 
@@ -29,10 +33,16 @@ Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk
   - Mendukung format Indonesia, Malaysia, Turki, dan Inggris (`Rp`, `RM`, `TL`, `USD`, `EUR`, `GBP`, `SGD`).
   - Membedakan total akhir (`TOTAL BAYAR`, `GRAND TOTAL`, `GENEL TOPLAM`, `AMOUNT DUE`) dari angka jebakan (`TUNAI`, `KEMBALI`, `SUBTOTAL`, `DISKON`, `PPN`, `KDV`).
   - Dilengkapi kamus alias vendor bawaan (Alfamart, Indomaret, PLN, IndiHome, Telkomsel, Tokopedia, Shopee, Gojek, Grab, Pertamina, BCA, Mandiri, TNB, Petronas, BIM, Migros, Stripe, dll.) serta **Alias Vendor Kustom**.
+- **Folder Utama & Pengelompokan Subfolder Otomatis (Aktif Secara Default)**:
+  - Secara default (`Kelompokkan Folder: Aktif`), setiap file hasil rename otomatis disusun ke dalam subfolder rapi berdasarkan pola `{category}/{year}-{month}` (contoh: `Yuran Siswa/2026-11/2026-11-27_MadrasahAlHikmah_RM150.pdf`, `Listrik/2026-11/2026-11-25_PLN_Rp485000.pdf`).
+  - Mendukung pemilihan **Folder Utama Tujuan** terpisah (misalnya `D:\Arsip_Resit`) agar file dari `Downloads`, `Desktop`, atau `WhatsApp` langsung dirapikan ke satu arsip terpusat, atau membiarkannya pada mode **Folder Sumber** agar subfolder dibuat langsung di folder aktif.
+  - Pola subfolder dapat disesuaikan dengan preset instan (`Kategori / Tahun-Bulan`, `Tahun-Bulan / Kategori`, `Kategori Saja`, `Tahun / Bulan`, `Kategori / Nama Siswa`, `Vendor / Tahun`) serta chip token cepat (`+{category}`, `+{year}-{month}`, `+{year}`, `+{month}`, `+{vendor}`, `+{student}`).
+  - Dapat dimatikan kapan saja dengan 1 klik (`Kelompokkan Folder: Nonaktif`) untuk me-rename file di tempat tanpa membuat subfolder.
+  - Pemindahan lintas drive (misalnya `C:` ke `D:`) didukung otomatis, dan **Undo Terakhir (`Ctrl+Z`)** mengembalikan file ke lokasi asal sekaligus membersihkan subfolder kosong yang dibuat otomatis.
 - **Aman untuk Rename Massal**:
-  - Preview live sebelum eksekusi + inspektor samping dengan pratinjau gambar dan editor manual.
-  - Sanitasi karakter ilegal Windows (`<>:"/\|?*`) dan nama terlarang (`CON`, `NUL`, `COM1`).
-  - Penanganan tabrakan nama otomatis (`_2`, `_3`) dan melewati file yang namanya sudah sesuai.
+  - Preview live lokasi tujuan dan nama baru sebelum eksekusi + inspektor samping dengan pratinjau gambar dan editor manual.
+  - Sanitasi karakter ilegal Windows (`<>:"/\|?*`) dan nama terlarang (`CON`, `NUL`, `COM1`), baik untuk nama file maupun nama subfolder.
+  - Penanganan tabrakan nama otomatis per folder tujuan (`_2`, `_3`) dan melewati file yang nama serta lokasinya sudah sesuai.
   - **Undo Persisten (`Ctrl+Z`)** yang tersimpan di `%APPDATA%\ResitRapih\undo_history.json`.
 - **Auto-Watch Folder**:
   - Memantau folder secara real-time saat file baru masuk (menunggu proses unduh/scan selesai), dengan opsi langsung rename otomatis untuk file yang datanya sudah lengkap.
@@ -51,9 +61,10 @@ Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk
 4. Periksa preview nama baru pada tabel. Klik baris mana saja untuk membuka **Inspektor Dokumen** jika ingin mengedit tanggal, vendor, atau nominal secara manual.
 5. Klik **Rename Terpilih (`Ctrl+R`)** untuk mengeksekusi, atau **Undo Terakhir (`Ctrl+Z`)** untuk mengembalikan batch terakhir.
 
-## Token Template Nama File
+## Token Template Nama File & Pola Subfolder
 
-Default template: `{date}_{vendor}_{amount}`
+Default template nama file: `{date}_{vendor}_{amount}`
+Default pola subfolder: `{category}/{year}-{month}` (aktif secara default, dapat dimatikan atau diubah dari baris **Kelompokkan Folder** maupun tab **Pengaturan -> Folder & Arsip**)
 
 | Token | Contoh Hasil | Keterangan |
 | --- | --- | --- |

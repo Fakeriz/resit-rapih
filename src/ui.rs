@@ -1,5 +1,6 @@
 use crate::config::{
-    AiProvider, AppConfig, OcrMode, TeacherContact, ThemeMode, DEFAULT_WAHA_CAPTION_TEMPLATE,
+    AiProvider, AppConfig, OcrMode, TeacherContact, ThemeMode, DEFAULT_SUBFOLDER_TEMPLATE,
+    DEFAULT_WAHA_CAPTION_TEMPLATE,
 };
 use crate::extractor::{extract_document, ExtractionOutcome, ExtractionSource, ThumbnailData};
 use crate::lucian_ui::{
@@ -12,16 +13,17 @@ use crate::lucian_ui::{
 use crate::parser::{match_teacher_index, ParsedReceipt};
 use crate::platform;
 use crate::renamer::{
-    execute_renames, is_already_matching, render_target_filename, resolve_batch_collisions,
-    undo_last_batch, UndoHistory,
+    execute_renames, format_subfolder_display, is_already_in_target_location,
+    render_target_filename, render_target_subfolder, resolve_batch_targets, undo_last_batch,
+    UndoHistory,
 };
 use crate::waha::{
     normalize_wa_chat_id, render_waha_caption, send_receipt_via_waha, test_waha_connection,
 };
 use crate::watcher::{is_supported_receipt_file, FolderWatcher, RecentRenames};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Order, Pos2, Rect, Sense,
-    Stroke, StrokeKind, Vec2,
+    self, text::LayoutJob, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Order, Pos2,
+    Rect, Sense, Stroke, StrokeKind, TextFormat, Vec2,
 };
 use egui_extras::{Column, TableBuilder};
 use std::collections::HashSet;
@@ -49,6 +51,18 @@ const TEMPLATE_PRESETS: &[(&str, &str)] = &[
         "Tahun-Bulan_Vendor_Total",
         "{year}-{month}_{vendor}_{amount}",
     ),
+];
+
+const SUBFOLDER_PRESETS: &[(&str, &str)] = &[
+    (
+        "Kategori / Tahun-Bulan (Default)",
+        "{category}/{year}-{month}",
+    ),
+    ("Tahun-Bulan / Kategori", "{year}-{month}/{category}"),
+    ("Kategori Saja", "{category}"),
+    ("Tahun / Bulan", "{year}/{year}-{month}"),
+    ("Kategori / Nama Siswa", "{category}/{student}"),
+    ("Vendor / Tahun", "{vendor}/{year}"),
 ];
 
 const CATEGORIES: &[&str] = &[
@@ -128,6 +142,7 @@ impl StatusFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
     #[default]
+    FolderAndArchive,
     OcrAndAi,
     WahaAndTeachers,
 }
@@ -188,6 +203,8 @@ pub struct QueueItem {
     pub thumbnail: Option<ThumbnailData>,
     pub texture: Option<egui::TextureHandle>,
     pub target_name: String,
+    pub target_subfolder: PathBuf,
+    pub target_dir: PathBuf,
     pub selected: bool,
     pub status: ItemStatus,
     pub wa_sent_to: Option<String>,
@@ -302,7 +319,7 @@ impl ResitRapihApp {
             search_query: String::new(),
             status_filter: StatusFilter::All,
             settings_open: false,
-            settings_tab: SettingsTab::OcrAndAi,
+            settings_tab: SettingsTab::FolderAndArchive,
             waha_modal: WahaSendModalState::default(),
             waha_test_state: WahaTestState::Idle,
             show_api_key: false,
@@ -347,6 +364,45 @@ impl ResitRapihApp {
         });
     }
 
+    pub fn effective_output_root_for(&self, item_path: &Path) -> PathBuf {
+        if self.config.organize_into_folders {
+            self.config
+                .output_root_folder
+                .clone()
+                .or_else(|| self.active_folder.clone())
+                .unwrap_or_else(|| {
+                    item_path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("."))
+                })
+        } else {
+            item_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."))
+        }
+    }
+
+    fn compute_target_location(
+        &self,
+        item_path: &Path,
+        parsed: &ParsedReceipt,
+    ) -> (PathBuf, PathBuf) {
+        let root = self.effective_output_root_for(item_path);
+        let subfolder = if self.config.organize_into_folders {
+            render_target_subfolder(&self.config.subfolder_template, parsed)
+        } else {
+            PathBuf::new()
+        };
+        let target_dir = if subfolder.as_os_str().is_empty() {
+            root
+        } else {
+            root.join(&subfolder)
+        };
+        (subfolder, target_dir)
+    }
+
     pub fn push_test_item(&mut self, path: PathBuf, parsed: ParsedReceipt, raw_text: String) {
         let original_name = path
             .file_name()
@@ -355,6 +411,7 @@ impl ResitRapihApp {
             .to_string();
         let id = self.next_id;
         self.next_id += 1;
+        let (target_subfolder, target_dir) = self.compute_target_location(&path, &parsed);
         let item = QueueItem {
             id,
             path,
@@ -365,6 +422,8 @@ impl ResitRapihApp {
             thumbnail: None,
             texture: None,
             target_name: String::new(),
+            target_subfolder,
+            target_dir,
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
@@ -499,16 +558,8 @@ impl ResitRapihApp {
     }
 
     fn scan_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
-        let mut files = Vec::new();
-        match fs::read_dir(&dir) {
-            Ok(entries) => {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() && is_supported_receipt_file(&path) {
-                        files.push(path);
-                    }
-                }
-            }
+        let mut files = match collect_receipt_files(&dir, self.config.scan_subfolders, 4) {
+            Ok(list) => list,
             Err(e) => {
                 self.push_toast(
                     ToastKind::Error,
@@ -517,7 +568,7 @@ impl ResitRapihApp {
                 );
                 return;
             }
-        }
+        };
         files.sort();
         self.active_folder = Some(dir.clone());
         self.config.last_folder = Some(dir.clone());
@@ -549,10 +600,9 @@ impl ResitRapihApp {
 
         for path in paths {
             if path.is_dir() {
-                if let Ok(entries) = fs::read_dir(&path) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if p.is_file() && is_supported_receipt_file(&p) && !existing.contains(&p) {
+                if let Ok(found) = collect_receipt_files(&path, self.config.scan_subfolders, 4) {
+                    for p in found {
+                        if !existing.contains(&p) {
                             to_scan.push(p);
                         }
                     }
@@ -668,12 +718,15 @@ impl ResitRapihApp {
 
                     let item = match scanned.outcome {
                         Ok(out) => {
+                            let (target_subfolder, target_dir) =
+                                self.compute_target_location(&scanned.path, &out.parsed);
                             let status = Self::evaluate_item_status(
                                 &original_name,
                                 &out.parsed,
                                 &self.config.template,
                                 out.warning.as_deref(),
                                 &scanned.path,
+                                &target_dir,
                             );
                             let selected = matches!(status, ItemStatus::Ready);
                             QueueItem {
@@ -686,25 +739,36 @@ impl ResitRapihApp {
                                 thumbnail: out.thumbnail,
                                 texture: None,
                                 target_name: String::new(),
+                                target_subfolder,
+                                target_dir,
                                 selected,
                                 status,
                                 wa_sent_to: None,
                             }
                         }
-                        Err(err) => QueueItem {
-                            id,
-                            path: scanned.path,
-                            original_name,
-                            parsed: ParsedReceipt::default(),
-                            raw_text: String::new(),
-                            source: ExtractionSource::FallbackOnly,
-                            thumbnail: None,
-                            texture: None,
-                            target_name: String::new(),
-                            selected: false,
-                            status: ItemStatus::Error(err),
-                            wa_sent_to: None,
-                        },
+                        Err(err) => {
+                            let target_dir = scanned
+                                .path
+                                .parent()
+                                .map(Path::to_path_buf)
+                                .unwrap_or_else(|| PathBuf::from("."));
+                            QueueItem {
+                                id,
+                                path: scanned.path,
+                                original_name,
+                                parsed: ParsedReceipt::default(),
+                                raw_text: String::new(),
+                                source: ExtractionSource::FallbackOnly,
+                                thumbnail: None,
+                                texture: None,
+                                target_name: String::new(),
+                                target_subfolder: PathBuf::new(),
+                                target_dir,
+                                selected: false,
+                                status: ItemStatus::Error(err),
+                                wa_sent_to: None,
+                            }
+                        }
                     };
 
                     if scanned.from_watch
@@ -833,9 +897,10 @@ impl ResitRapihApp {
         template: &str,
         warning: Option<&str>,
         path: &Path,
+        target_dir: &Path,
     ) -> ItemStatus {
         let base_target = render_target_filename(template, parsed, path);
-        if is_already_matching(original_name, &base_target) {
+        if is_already_in_target_location(path, target_dir, original_name, &base_target) {
             return ItemStatus::AlreadyMatching;
         }
 
@@ -865,14 +930,52 @@ impl ResitRapihApp {
 
     pub fn recompute_targets(&mut self) {
         let template = self.config.template.clone();
+        let organize = self.config.organize_into_folders;
+        let subfolder_tpl = self.config.subfolder_template.clone();
+        let output_root = self.config.output_root_folder.clone();
+        let active_folder = self.active_folder.clone();
         let mut plan_inputs = Vec::with_capacity(self.items.len());
 
         for item in &mut self.items {
+            let root = if organize {
+                output_root
+                    .clone()
+                    .or_else(|| active_folder.clone())
+                    .unwrap_or_else(|| {
+                        item.path
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| PathBuf::from("."))
+                    })
+            } else {
+                item.path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            };
+            let subfolder = if organize {
+                render_target_subfolder(&subfolder_tpl, &item.parsed)
+            } else {
+                PathBuf::new()
+            };
+            let target_dir = if subfolder.as_os_str().is_empty() {
+                root
+            } else {
+                root.join(&subfolder)
+            };
+            item.target_subfolder = subfolder;
+            item.target_dir = target_dir.clone();
+
             let base = render_target_filename(&template, &item.parsed, &item.path);
             let skip = match &item.status {
                 ItemStatus::Renamed | ItemStatus::Error(_) => true,
                 _ => {
-                    if is_already_matching(&item.original_name, &base) {
+                    if is_already_in_target_location(
+                        &item.path,
+                        &target_dir,
+                        &item.original_name,
+                        &base,
+                    ) {
                         item.status = ItemStatus::AlreadyMatching;
                         item.selected = false;
                         true
@@ -884,22 +987,24 @@ impl ResitRapihApp {
                                 &template,
                                 None,
                                 &item.path,
+                                &target_dir,
                             );
+                            item.selected = matches!(item.status, ItemStatus::Ready);
                         }
                         false
                     }
                 }
             };
-            plan_inputs.push((item.path.clone(), base, skip));
+            plan_inputs.push((item.path.clone(), target_dir, base, skip));
         }
 
-        let resolved = resolve_batch_collisions(&plan_inputs);
+        let resolved = resolve_batch_targets(&plan_inputs);
         for (item, target) in self.items.iter_mut().zip(resolved) {
             item.target_name = target;
         }
     }
 
-    fn rename_selected(&mut self) {
+    pub fn rename_selected(&mut self) {
         let indices: Vec<usize> = self
             .items
             .iter()
@@ -928,12 +1033,7 @@ impl ResitRapihApp {
             let Some(item) = self.items.get(idx) else {
                 continue;
             };
-            let parent = item
-                .path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."));
-            let to_path = parent.join(&item.target_name);
+            let to_path = item.target_dir.join(&item.target_name);
             self.recent_renames.mark(&item.path);
             self.recent_renames.mark(&to_path);
             plan.push((idx, item.path.clone(), to_path));
@@ -981,11 +1081,12 @@ impl ResitRapihApp {
         }
 
         if err_msgs.is_empty() {
-            self.push_toast(
-                ToastKind::Success,
-                format!("Berhasil me-rename {ok_count} file."),
-                self.undo_last_count > 0,
-            );
+            let msg = if self.config.organize_into_folders {
+                format!("Berhasil me-rename & mengelompokkan {ok_count} file.")
+            } else {
+                format!("Berhasil me-rename {ok_count} file.")
+            };
+            self.push_toast(ToastKind::Success, msg, self.undo_last_count > 0);
         } else {
             self.push_toast(
                 ToastKind::Error,
@@ -1003,9 +1104,15 @@ impl ResitRapihApp {
         }
     }
 
-    fn perform_undo(&mut self) {
+    pub fn perform_undo(&mut self) {
         match undo_last_batch(&self.history_path) {
             Ok(report) => {
+                let template = self.config.template.clone();
+                let organize = self.config.organize_into_folders;
+                let subfolder_tpl = self.config.subfolder_template.clone();
+                let output_root = self.config.output_root_folder.clone();
+                let active_folder = self.active_folder.clone();
+
                 for restored in &report.restored {
                     self.recent_renames.mark(&restored.from_path);
                     self.recent_renames.mark(&restored.to_path);
@@ -1017,12 +1124,39 @@ impl ResitRapihApp {
                             .and_then(|n| n.to_str())
                             .unwrap_or("")
                             .to_string();
+                        let root = if organize {
+                            output_root
+                                .clone()
+                                .or_else(|| active_folder.clone())
+                                .unwrap_or_else(|| {
+                                    item.path
+                                        .parent()
+                                        .map(Path::to_path_buf)
+                                        .unwrap_or_else(|| PathBuf::from("."))
+                                })
+                        } else {
+                            item.path
+                                .parent()
+                                .map(Path::to_path_buf)
+                                .unwrap_or_else(|| PathBuf::from("."))
+                        };
+                        let sub = if organize {
+                            render_target_subfolder(&subfolder_tpl, &item.parsed)
+                        } else {
+                            PathBuf::new()
+                        };
+                        let target_dir = if sub.as_os_str().is_empty() {
+                            root
+                        } else {
+                            root.join(&sub)
+                        };
                         item.status = Self::evaluate_item_status(
                             &item.original_name,
                             &item.parsed,
-                            &self.config.template,
+                            &template,
                             None,
                             &item.path,
+                            &target_dir,
                         );
                         item.selected = matches!(item.status, ItemStatus::Ready);
                     }
@@ -1034,7 +1168,7 @@ impl ResitRapihApp {
                     self.push_toast(
                         ToastKind::Success,
                         format!(
-                            "Undo berhasil: {} file dikembalikan ke nama awal.",
+                            "Undo berhasil: {} file dikembalikan ke lokasi dan nama awal.",
                             report.restored.len()
                         ),
                         false,
@@ -1137,6 +1271,9 @@ impl ResitRapihApp {
                     || item.parsed.date.to_ascii_lowercase().contains(&q)
                     || item.parsed.student_name.to_ascii_lowercase().contains(&q)
                     || item.parsed.category.to_ascii_lowercase().contains(&q)
+                    || format_subfolder_display(&item.target_subfolder)
+                        .to_ascii_lowercase()
+                        .contains(&q)
                     || item.target_name.to_ascii_lowercase().contains(&q)
             })
             .map(|(i, _)| i)
@@ -1489,10 +1626,12 @@ impl ResitRapihApp {
                 if UxButton::secondary("Pengaturan")
                     .icon(UxIcon::Sliders)
                     .show(ui, t)
-                    .on_hover_text("Pengaturan OCR, AI Vision, WAHA, dan Daftar Guru")
+                    .on_hover_text(
+                        "Pengaturan Folder & Arsip, OCR, AI Vision, WAHA, dan Daftar Guru",
+                    )
                     .clicked()
                 {
-                    open_settings_tab = Some(SettingsTab::OcrAndAi);
+                    open_settings_tab = Some(SettingsTab::FolderAndArchive);
                 }
 
                 let mut waha_btn = UxButton::secondary("WAHA & Guru").icon(UxIcon::Send);
@@ -1544,7 +1683,7 @@ impl ResitRapihApp {
     }
 
     fn render_template_and_filter_card(&mut self, ui: &mut egui::Ui, t: &UxTokens) {
-        let mut template_changed = false;
+        let mut config_changed = false;
         let rm = self.config.reduced_motion;
 
         egui::Frame::new()
@@ -1553,24 +1692,24 @@ impl ResitRapihApp {
             .corner_radius(CornerRadius::same(14))
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
-                // Top Row: Template Editor + Preset + Token Chips + Live Example Badge
+                // Row 1: Template Nama File + Preset + Token Chips + Live Example Badge
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(t.semibold("Template:", 12.5, t.ink_2));
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.label(t.semibold("Nama File:", 12.0, t.ink_2));
 
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.config.template)
-                            .font(mono_font(12.0))
+                            .font(mono_font(11.6))
                             .desired_width(180.0)
                             .hint_text("{date}_{vendor}_{amount}"),
                     );
                     if resp.changed() {
-                        template_changed = true;
+                        config_changed = true;
                     }
 
                     egui::ComboBox::from_id_salt("template_preset_combo")
-                        .selected_text(regular("Preset", 12.0, t.ink))
-                        .width(74.0)
+                        .selected_text(regular("Preset", 11.6, t.ink))
+                        .width(68.0)
                         .show_ui(ui, |ui| {
                             for (label, tpl) in TEMPLATE_PRESETS {
                                 if ui
@@ -1578,7 +1717,7 @@ impl ResitRapihApp {
                                     .clicked()
                                 {
                                     self.config.template = (*tpl).to_string();
-                                    template_changed = true;
+                                    config_changed = true;
                                 }
                             }
                         });
@@ -1591,39 +1730,7 @@ impl ResitRapihApp {
                         "{category}",
                         "{invoice}",
                     ] {
-                        let chip_lbl = format!("+{token}");
-                        let measure =
-                            ui.painter()
-                                .layout_no_wrap(chip_lbl.clone(), mono_font(10.8), t.ink_2);
-                        let chip_size = Vec2::new(measure.size().x + 11.0, 24.0);
-                        let (c_rect, c_resp) = ui.allocate_exact_size(chip_size, Sense::click());
-                        if c_resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        let bg = if c_resp.hovered() {
-                            t.accent_soft
-                        } else {
-                            t.surface_2
-                        };
-                        let border = if c_resp.hovered() { t.accent } else { t.line };
-                        let fg = if c_resp.hovered() { t.accent } else { t.ink_2 };
-                        let galley = ui.painter().layout_no_wrap(chip_lbl, mono_font(10.8), fg);
-                        ui.painter().rect_filled(c_rect, CornerRadius::same(7), bg);
-                        ui.painter().rect_stroke(
-                            c_rect,
-                            CornerRadius::same(7),
-                            Stroke::new(1.0_f32, border),
-                            StrokeKind::Inside,
-                        );
-                        ui.painter().galley(
-                            Pos2::new(
-                                c_rect.center().x - galley.size().x * 0.5,
-                                c_rect.center().y - galley.size().y * 0.5,
-                            ),
-                            galley,
-                            fg,
-                        );
-                        if c_resp.clicked() {
+                        if paint_token_chip(ui, token, t).clicked() {
                             if !self.config.template.is_empty()
                                 && !self.config.template.ends_with('_')
                                 && !self.config.template.ends_with('-')
@@ -1631,52 +1738,212 @@ impl ResitRapihApp {
                                 self.config.template.push('_');
                             }
                             self.config.template.push_str(token);
-                            template_changed = true;
+                            config_changed = true;
                         }
                     }
 
-                    let sample = ParsedReceipt {
-                        date: "2026-11-27".to_string(),
-                        date_from_file_mtime: false,
-                        vendor: "Indomaret".to_string(),
-                        amount: "Rp125000".to_string(),
-                        currency: "Rp".to_string(),
-                        invoice: "INV402".to_string(),
-                        category: "Belanja".to_string(),
-                        is_student_fee: false,
-                        student_name: "Ahmad Fauzi".to_string(),
-                    };
+                    let sample = sample_preview_receipt();
                     let example_name = render_target_filename(
                         &self.config.template,
                         &sample,
                         Path::new("struk.pdf"),
                     );
+                    let example_sub = if self.config.organize_into_folders {
+                        format_subfolder_display(&render_target_subfolder(
+                            &self.config.subfolder_template,
+                            &sample,
+                        ))
+                    } else {
+                        String::new()
+                    };
+                    let full_example = if example_sub.is_empty() {
+                        example_name.clone()
+                    } else {
+                        format!("{example_sub}/{example_name}")
+                    };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         egui::Frame::new()
                             .fill(t.surface_2)
                             .stroke(Stroke::new(1.0_f32, t.line))
                             .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(9, 4))
+                            .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.label(regular("Contoh:", 11.0, t.ink_3));
-                                    ui.label(mono(example_name, 11.2, t.accent));
+                                    ui.label(regular("Contoh:", 10.8, t.ink_3));
+                                    let mut job = LayoutJob::default();
+                                    if !example_sub.is_empty() {
+                                        job.append(
+                                            &format!("{example_sub}/"),
+                                            0.0,
+                                            TextFormat {
+                                                font_id: mono_font(10.8),
+                                                color: t.ink_2,
+                                                ..Default::default()
+                                            },
+                                        );
+                                    }
+                                    job.append(
+                                        &example_name,
+                                        0.0,
+                                        TextFormat {
+                                            font_id: mono_font(10.8),
+                                            color: t.accent,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    ui.add(egui::Label::new(job).truncate())
+                                        .on_hover_text(full_example);
                                 });
                             });
                     });
                 });
 
-                if template_changed {
+                ui.add_space(7.0);
+                paint_hairline(ui, t.line);
+                ui.add_space(7.0);
+
+                // Row 2: Folder Utama & Pengelompokan Subfolder Otomatis
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ux_switch(
+                        ui,
+                        &mut self.config.organize_into_folders,
+                        "Kelompokkan Folder",
+                        true,
+                        t,
+                        rm,
+                    )
+                    .on_hover_text(
+                        "Kelompokkan file hasil rename otomatis ke dalam subfolder rapi",
+                    )
+                    .changed()
+                    {
+                        config_changed = true;
+                    }
+
+                    if self.config.organize_into_folders {
+                        // Subtle vertical divider
+                        let (div_r, _) =
+                            ui.allocate_exact_size(Vec2::new(4.0, 18.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(div_r.center().x, div_r.top()),
+                                Pos2::new(div_r.center().x, div_r.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, t.line),
+                        );
+
+                        let output_root_snapshot = self.config.output_root_folder.clone();
+                        let picker_start = output_root_snapshot
+                            .as_deref()
+                            .or(self.active_folder.as_deref());
+                        if let Some(root) = &output_root_snapshot {
+                            let label = format!("Utama: {}", folder_badge_name(root, 16));
+                            if UxButton::secondary(&label)
+                                .icon(UxIcon::Folder)
+                                .dot(t.mint_dot)
+                                .min_size(Vec2::new(0.0, 26.0))
+                                .corner_radius(8)
+                                .show(ui, t)
+                                .on_hover_text(format!(
+                                    "Folder Utama Arsip: {}\nKlik untuk mengganti Folder Utama Tujuan",
+                                    root.display()
+                                ))
+                                .clicked()
+                            {
+                                if let Some(dir) = platform::pick_folder(picker_start) {
+                                    self.config.output_root_folder = Some(dir);
+                                    config_changed = true;
+                                }
+                            }
+                            if ux_icon_button(
+                                ui,
+                                UxIcon::Close,
+                                24.0,
+                                true,
+                                "Reset ke Ikuti Folder Sumber",
+                                t,
+                            )
+                            .clicked()
+                            {
+                                self.config.output_root_folder = None;
+                                config_changed = true;
+                            }
+                        } else if UxButton::secondary("Utama: Folder Sumber")
+                            .icon(UxIcon::Folder)
+                            .min_size(Vec2::new(0.0, 26.0))
+                            .corner_radius(8)
+                            .show(ui, t)
+                            .on_hover_text(
+                                "Saat ini subfolder dibuat di dalam Folder Sumber aktif. Klik untuk memilih Folder Utama Arsip terpisah.",
+                            )
+                            .clicked()
+                        {
+                            if let Some(dir) = platform::pick_folder(picker_start) {
+                                self.config.output_root_folder = Some(dir);
+                                config_changed = true;
+                            }
+                        }
+
+                        ui.add_space(2.0);
+                        ui.label(t.semibold("Pola:", 12.0, t.ink_2));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.config.subfolder_template)
+                                    .font(mono_font(11.6))
+                                    .desired_width(196.0)
+                                    .hint_text(DEFAULT_SUBFOLDER_TEMPLATE),
+                            )
+                            .changed()
+                        {
+                            config_changed = true;
+                        }
+
+                        egui::ComboBox::from_id_salt("subfolder_preset_combo")
+                            .selected_text(regular("Preset", 11.6, t.ink))
+                            .width(68.0)
+                            .show_ui(ui, |ui| {
+                                for (label, tpl) in SUBFOLDER_PRESETS {
+                                    if ui
+                                        .selectable_label(
+                                            self.config.subfolder_template == *tpl,
+                                            *label,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.config.subfolder_template = (*tpl).to_string();
+                                        config_changed = true;
+                                    }
+                                }
+                            });
+
+                        for token in ["{category}", "{year}-{month}", "{vendor}", "{student}"] {
+                            if paint_token_chip(ui, token, t).clicked() {
+                                append_subfolder_token(&mut self.config.subfolder_template, token);
+                                config_changed = true;
+                            }
+                        }
+                    } else {
+                        ui.add_space(4.0);
+                        ui.label(regular(
+                            "Mode satu folder: file di-rename di folder asalnya tanpa membuat subfolder.",
+                            11.8,
+                            t.ink_3,
+                        ));
+                    }
+                });
+
+                if config_changed {
                     self.recompute_targets();
                     self.save_config();
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(7.0);
                 paint_hairline(ui, t.line);
-                ui.add_space(8.0);
+                ui.add_space(7.0);
 
-                // Bottom Row: #416 Sliding Pill Segmented Tabs + Search Box
+                // Row 3: #416 Sliding Pill Segmented Tabs + Search Box
                 let total_n = self.items.len();
                 let ready_n = self
                     .items
@@ -2010,6 +2277,7 @@ impl ResitRapihApp {
     fn render_queue_table(&mut self, ui: &mut egui::Ui, t: &UxTokens) {
         let visible = self.visible_item_indices();
         let rm = self.config.reduced_motion;
+        let modal_open = self.settings_open || self.waha_modal.open;
 
         let actionable_visible: Vec<usize> = visible
             .iter()
@@ -2066,9 +2334,9 @@ impl ResitRapihApp {
                 let avail_w = ui.available_width();
                 let fixed_and_gaps = 30.0 + 88.0 + 72.0 + 104.0 + 48.0;
                 let flex_budget = (avail_w - fixed_and_gaps).max(300.0);
-                let orig_col_w = (flex_budget * 0.33).clamp(108.0, 185.0);
-                let vendor_col_w = (flex_budget * 0.24).clamp(80.0, 145.0);
-                let target_col_w = (flex_budget - orig_col_w - vendor_col_w).max(110.0);
+                let orig_col_w = (flex_budget * 0.27).clamp(104.0, 165.0);
+                let vendor_col_w = (flex_budget * 0.20).clamp(80.0, 128.0);
+                let target_col_w = (flex_budget - orig_col_w - vendor_col_w).max(160.0);
 
                 TableBuilder::new(ui)
                     .striped(true)
@@ -2099,7 +2367,7 @@ impl ResitRapihApp {
                             "Tanggal",
                             "Vendor / Siswa",
                             "Total",
-                            "Nama Baru",
+                            "Tujuan / Nama Baru",
                             "Status",
                         ] {
                             header.col(|ui| {
@@ -2194,10 +2462,37 @@ impl ResitRapihApp {
                                 ui.label(mono(amt, 12.0, col));
                             });
 
-                            // Col 6: Target filename preview in accent monospace
+                            // Col 6: Target destination subfolder + filename preview
                             row.col(|ui| {
-                                ui.label(mono(&item.target_name, 12.0, t.accent))
-                                    .on_hover_text(&item.target_name);
+                                let full_dest = item.target_dir.join(&item.target_name);
+                                let sub_disp = format_subfolder_display(&item.target_subfolder);
+                                let mut job = LayoutJob::default();
+                                if !sub_disp.is_empty() {
+                                    job.append(
+                                        &format!("{sub_disp}/"),
+                                        0.0,
+                                        TextFormat {
+                                            font_id: mono_font(11.2),
+                                            color: t.ink_2,
+                                            ..Default::default()
+                                        },
+                                    );
+                                }
+                                job.append(
+                                    &item.target_name,
+                                    0.0,
+                                    TextFormat {
+                                        font_id: mono_font(11.5),
+                                        color: t.accent,
+                                        ..Default::default()
+                                    },
+                                );
+                                let lbl_resp = ui.add(
+                                    egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                                if !modal_open {
+                                    lbl_resp.on_hover_text(full_dest.display().to_string());
+                                }
                             });
 
                             // Col 7: Semantic Status Pill with 6px colored dot
@@ -2548,17 +2843,38 @@ impl ResitRapihApp {
                 });
 
             ui.add_space(12.0);
-            ui.label(t.semibold("Preview Nama Baru", 11.5, t.ink_3));
+            ui.label(t.semibold("Preview Tujuan:", 11.5, t.ink_3));
             ui.add_space(4.0);
-            egui::Frame::new()
+            let sub_disp = if self.config.organize_into_folders {
+                format_subfolder_display(&item.target_subfolder)
+            } else {
+                String::new()
+            };
+            let full_dest_hover = item
+                .target_dir
+                .join(&item.target_name)
+                .display()
+                .to_string();
+            let preview_frame = egui::Frame::new()
                 .fill(t.surface_2)
                 .stroke(Stroke::new(1.0_f32, t.line))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    if !sub_disp.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let (ic_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                            paint_icon(ui.painter(), ic_r, UxIcon::Folder, t.ink_2);
+                            ui.label(mono(&sub_disp, 11.5, t.ink_2));
+                        });
+                        ui.add_space(3.0);
+                    }
                     ui.label(mono(&item.target_name, 12.0, t.accent));
                 });
+            preview_frame.response.on_hover_text(full_dest_hover);
 
             ui.add_space(12.0);
             let can_rename = !item.status.is_done();
@@ -2626,7 +2942,11 @@ impl ResitRapihApp {
         }
         if field_edited {
             let template = self.config.template.clone();
+            let (target_subfolder, target_dir) =
+                self.compute_target_location(&self.items[idx].path, &self.items[idx].parsed);
             let item = &mut self.items[idx];
+            item.target_subfolder = target_subfolder;
+            item.target_dir = target_dir.clone();
             if !matches!(item.status, ItemStatus::Renamed) {
                 item.status = Self::evaluate_item_status(
                     &item.original_name,
@@ -2634,6 +2954,7 @@ impl ResitRapihApp {
                     &template,
                     None,
                     &item.path,
+                    &target_dir,
                 );
                 item.selected = matches!(item.status, ItemStatus::Ready);
             }
@@ -2833,6 +3154,7 @@ impl ResitRapihApp {
     fn render_settings_modal(&mut self, ctx: &egui::Context, t: &UxTokens) {
         let mut close_clicked = false;
         let mut should_save = false;
+        let mut targets_changed = false;
         let mut trigger_waha_test = false;
         let rm = self.config.reduced_motion;
 
@@ -2840,7 +3162,8 @@ impl ResitRapihApp {
         let modal_cfg = UxModalConfig {
             id: "settings_modal",
             title: "Pengaturan ResitRapih",
-            subtitle: "Konfigurasi OCR, AI Vision, server WAHA, dan daftar kontak Guru",
+            subtitle:
+                "Konfigurasi folder arsip, OCR, AI Vision, server WAHA, dan daftar kontak Guru",
             icon: UxIcon::Sliders,
             width: 660.0,
             closable: true,
@@ -2848,12 +3171,17 @@ impl ResitRapihApp {
         };
 
         let (backdrop_or_x_closed, ()) = ux_modal(ctx, &modal_cfg, t, rm, |ui| {
-            // #416 Sliding Pill Segmented Tabs
+            // #416 Sliding Pill 3-Tab Segmented Control
             let mut tab_idx = match self.settings_tab {
-                SettingsTab::OcrAndAi => 0,
-                SettingsTab::WahaAndTeachers => 1,
+                SettingsTab::FolderAndArchive => 0,
+                SettingsTab::OcrAndAi => 1,
+                SettingsTab::WahaAndTeachers => 2,
             };
             let tabs = [
+                SegTab {
+                    label: "Folder & Arsip",
+                    count: None,
+                },
                 SegTab {
                     label: "OCR & AI Vision",
                     count: None,
@@ -2868,10 +3196,10 @@ impl ResitRapihApp {
                 },
             ];
             if ux_segmented_tabs(ui, "settings_header_tabs", &tabs, &mut tab_idx, t, rm) {
-                self.settings_tab = if tab_idx == 1 {
-                    SettingsTab::WahaAndTeachers
-                } else {
-                    SettingsTab::OcrAndAi
+                self.settings_tab = match tab_idx {
+                    0 => SettingsTab::FolderAndArchive,
+                    1 => SettingsTab::OcrAndAi,
+                    _ => SettingsTab::WahaAndTeachers,
                 };
             }
 
@@ -2881,6 +3209,14 @@ impl ResitRapihApp {
                 .id_salt("settings_body_scroll")
                 .max_height(scroll_max_h)
                 .show(ui, |ui| match self.settings_tab {
+                    SettingsTab::FolderAndArchive => {
+                        self.render_settings_tab_folder_archive(
+                            ui,
+                            t,
+                            &mut should_save,
+                            &mut targets_changed,
+                        );
+                    }
                     SettingsTab::OcrAndAi => {
                         self.render_settings_tab_ocr_ai(ui, t, &mut should_save);
                     }
@@ -2915,11 +3251,258 @@ impl ResitRapihApp {
         if backdrop_or_x_closed || close_clicked {
             self.settings_open = false;
         }
+        if targets_changed {
+            self.recompute_targets();
+        }
         if should_save {
             self.save_config();
         }
         if trigger_waha_test {
             self.start_waha_connection_test(ctx);
+        }
+    }
+
+    fn render_settings_tab_folder_archive(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &UxTokens,
+        should_save: &mut bool,
+        targets_changed: &mut bool,
+    ) {
+        let rm = self.config.reduced_motion;
+
+        ui.label(t.semibold("Pengelompokan Subfolder Otomatis", 12.8, t.ink));
+        ui.add_space(4.0);
+        if ux_switch(
+            ui,
+            &mut self.config.organize_into_folders,
+            "Kelompokkan hasil rename ke dalam subfolder otomatis (Rekomendasi)",
+            true,
+            t,
+            rm,
+        )
+        .changed()
+        {
+            *should_save = true;
+            *targets_changed = true;
+        }
+        ui.add_space(2.0);
+        ui.label(regular(
+            "Saat aktif, resit yang di-rename otomatis dipindahkan ke subfolder sesuai pola di bawah. Matikan jika ingin me-rename langsung di folder asal.",
+            11.2,
+            t.ink_2,
+        ));
+
+        ui.add_space(8.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(7.0);
+
+        ui.label(t.semibold("Folder Utama Arsip", 12.8, t.ink));
+        ui.add_space(5.0);
+
+        let output_root_snapshot = self.config.output_root_folder.clone();
+        egui::Frame::new()
+            .fill(t.surface_2)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    if let Some(root) = &output_root_snapshot {
+                        paint_icon(ui.painter(), ic_r, UxIcon::Folder, t.accent);
+                        ui.label(t.semibold("Folder Utama Kustom:", 11.8, t.ink));
+                        ui.label(mono(root.display().to_string(), 11.2, t.accent));
+                    } else {
+                        paint_icon(ui.painter(), ic_r, UxIcon::Folder, t.ink_2);
+                        ui.label(t.semibold("Mengikuti Folder Sumber Aktif", 11.8, t.ink));
+                        if let Some(active) = &self.active_folder {
+                            ui.label(mono(active.display().to_string(), 11.0, t.ink_2));
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let start_dir = output_root_snapshot
+                .as_deref()
+                .or(self.active_folder.as_deref());
+            if UxButton::secondary("Pilih Folder Utama\u{2026}")
+                .icon(UxIcon::Folder)
+                .min_size(Vec2::new(164.0, 29.0))
+                .show(ui, t)
+                .clicked()
+            {
+                if let Some(dir) = platform::pick_folder(start_dir) {
+                    self.config.output_root_folder = Some(dir);
+                    *should_save = true;
+                    *targets_changed = true;
+                }
+            }
+            if UxButton::secondary("Gunakan Folder Sumber")
+                .enabled(self.config.output_root_folder.is_some())
+                .min_size(Vec2::new(164.0, 29.0))
+                .show(ui, t)
+                .clicked()
+            {
+                self.config.output_root_folder = None;
+                *should_save = true;
+                *targets_changed = true;
+            }
+        });
+
+        ui.add_space(8.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(7.0);
+
+        ui.label(t.semibold("Struktur Subfolder", 12.8, t.ink));
+        ui.add_space(5.0);
+        ui.columns(2, |cols| {
+            for (idx, (label, tpl)) in SUBFOLDER_PRESETS.iter().enumerate() {
+                let col = &mut cols[idx % 2];
+                if ux_radio(col, self.config.subfolder_template == *tpl, label, t, rm).clicked() {
+                    self.config.subfolder_template = (*tpl).to_string();
+                    *should_save = true;
+                    *targets_changed = true;
+                }
+                col.add_space(2.0);
+            }
+        });
+
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            ui.label(regular("Pola Kustom:", 11.8, t.ink_2));
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.config.subfolder_template)
+                        .font(mono_font(11.8))
+                        .desired_width(260.0)
+                        .hint_text(DEFAULT_SUBFOLDER_TEMPLATE),
+                )
+                .changed()
+            {
+                *should_save = true;
+                *targets_changed = true;
+            }
+            if UxButton::secondary("Reset Default")
+                .min_size(Vec2::new(96.0, 26.0))
+                .show(ui, t)
+                .clicked()
+            {
+                self.config.subfolder_template = DEFAULT_SUBFOLDER_TEMPLATE.to_string();
+                *should_save = true;
+                *targets_changed = true;
+            }
+        });
+
+        ui.add_space(5.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+            for token in [
+                "{category}",
+                "{year}-{month}",
+                "{year}",
+                "{month}",
+                "{vendor}",
+                "{student}",
+            ] {
+                if paint_token_chip(ui, token, t).clicked() {
+                    append_subfolder_token(&mut self.config.subfolder_template, token);
+                    *should_save = true;
+                    *targets_changed = true;
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        let sim_receipt = ParsedReceipt {
+            date: "2026-11-27".to_string(),
+            date_from_file_mtime: false,
+            vendor: "MadrasahAlHikmah".to_string(),
+            amount: "RM150".to_string(),
+            currency: "RM".to_string(),
+            invoice: "MAH-2026-088".to_string(),
+            category: "Yuran Siswa".to_string(),
+            is_student_fee: true,
+            student_name: "Ahmad Fauzi".to_string(),
+        };
+        let sim_filename =
+            render_target_filename(&self.config.template, &sim_receipt, Path::new("resit.pdf"));
+        let sim_root = self
+            .config
+            .output_root_folder
+            .as_deref()
+            .map(|p| folder_badge_name(p, 22))
+            .unwrap_or_else(|| "FolderUtama".to_string());
+        let sim_sub = if self.config.organize_into_folders {
+            format_subfolder_display(&render_target_subfolder(
+                &self.config.subfolder_template,
+                &sim_receipt,
+            ))
+        } else {
+            String::new()
+        };
+        egui::Frame::new()
+            .fill(t.surface_2)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(t.semibold("SIMULASI LOKASI HASIL", 9.8, t.ink_3));
+                ui.add_space(2.0);
+                let mut job = LayoutJob::default();
+                let prefix = if sim_sub.is_empty() {
+                    format!("{sim_root} / ")
+                } else {
+                    format!("{} / {} / ", sim_root, sim_sub.replace('/', " / "))
+                };
+                job.append(
+                    &prefix,
+                    0.0,
+                    TextFormat {
+                        font_id: mono_font(11.2),
+                        color: t.ink_2,
+                        ..Default::default()
+                    },
+                );
+                job.append(
+                    &sim_filename,
+                    0.0,
+                    TextFormat {
+                        font_id: mono_font(11.2),
+                        color: t.accent,
+                        ..Default::default()
+                    },
+                );
+                ui.label(job);
+            });
+
+        ui.add_space(8.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(7.0);
+
+        ui.label(t.semibold("Opsi Pemindaian", 12.8, t.ink));
+        ui.add_space(4.0);
+        if ux_switch(
+            ui,
+            &mut self.config.scan_subfolders,
+            "Pindai juga file di dalam subfolder (Rekursif, maks. 4 tingkat)",
+            true,
+            t,
+            rm,
+        )
+        .on_hover_text(
+            "Default nonaktif agar subfolder arsip yang sudah rapi tidak terpindai ulang",
+        )
+        .changed()
+        {
+            *should_save = true;
         }
     }
 
@@ -3929,4 +4512,109 @@ fn folder_badge_name(path: &Path, max_chars: usize) -> String {
         .skip(count.saturating_sub(max_chars.saturating_sub(1)))
         .collect();
     format!("\u{2026}{tail}")
+}
+
+fn sample_preview_receipt() -> ParsedReceipt {
+    ParsedReceipt {
+        date: "2026-11-27".to_string(),
+        date_from_file_mtime: false,
+        vendor: "Indomaret".to_string(),
+        amount: "Rp125000".to_string(),
+        currency: "Rp".to_string(),
+        invoice: "INV402".to_string(),
+        category: "Belanja".to_string(),
+        is_student_fee: false,
+        student_name: "Ahmad Fauzi".to_string(),
+    }
+}
+
+fn paint_token_chip(ui: &mut egui::Ui, token: &str, t: &UxTokens) -> egui::Response {
+    let chip_lbl = format!("+{token}");
+    let measure = ui
+        .painter()
+        .layout_no_wrap(chip_lbl.clone(), mono_font(10.6), t.ink_2);
+    let chip_size = Vec2::new(measure.size().x + 10.0, 24.0);
+    let (c_rect, c_resp) = ui.allocate_exact_size(chip_size, Sense::click());
+    if c_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let bg = if c_resp.hovered() {
+        t.accent_soft
+    } else {
+        t.surface_2
+    };
+    let border = if c_resp.hovered() { t.accent } else { t.line };
+    let fg = if c_resp.hovered() { t.accent } else { t.ink_2 };
+    let galley = ui.painter().layout_no_wrap(chip_lbl, mono_font(10.6), fg);
+    ui.painter().rect_filled(c_rect, CornerRadius::same(7), bg);
+    ui.painter().rect_stroke(
+        c_rect,
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            c_rect.center().x - galley.size().x * 0.5,
+            c_rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
+    c_resp
+}
+
+fn append_subfolder_token(template: &mut String, token: &str) {
+    let trimmed = template.trim_end();
+    if trimmed.len() != template.len() {
+        *template = trimmed.to_string();
+    }
+    if !template.is_empty() && !template.ends_with('/') && !template.ends_with('\\') {
+        template.push('/');
+    }
+    template.push_str(token);
+}
+
+fn collect_receipt_files(
+    dir: &Path,
+    recursive: bool,
+    max_depth: usize,
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    collect_receipt_files_inner(dir, recursive, 0, max_depth, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn collect_receipt_files_inner(
+    dir: &Path,
+    recursive: bool,
+    depth: usize,
+    max_depth: usize,
+    out: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_file() && is_supported_receipt_file(&path) {
+            out.push(path);
+        } else if recursive && ft.is_dir() && depth < max_depth {
+            let is_hidden = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'));
+            if !is_hidden {
+                let _ = collect_receipt_files_inner(&path, true, depth + 1, max_depth, out);
+            }
+        }
+    }
+    Ok(())
 }

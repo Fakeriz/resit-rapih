@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_STEM_CHARS: usize = 160;
+const MAX_FOLDER_SEGMENT_CHARS: usize = 64;
 const MAX_UNDO_BATCHES: usize = 50;
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -178,29 +179,236 @@ pub fn is_already_matching(current_filename: &str, base_target_filename: &str) -
     false
 }
 
+pub fn sanitize_folder_segment(raw: &str) -> String {
+    let mut replaced = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            replaced.push('-');
+        } else if ch.is_whitespace() {
+            replaced.push(' ');
+        } else {
+            replaced.push(ch);
+        }
+    }
+
+    let mut collapsed = String::with_capacity(replaced.len());
+    let mut prev_space = false;
+    for ch in replaced.chars() {
+        if ch == ' ' {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+
+    let mut cleaned = collapsed.trim_matches([' ', '.', '_', '-']).to_string();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return String::new();
+    }
+
+    if cleaned.chars().count() > MAX_FOLDER_SEGMENT_CHARS {
+        cleaned = cleaned.chars().take(MAX_FOLDER_SEGMENT_CHARS).collect();
+        cleaned = cleaned.trim_end_matches([' ', '.', '_', '-']).to_string();
+    }
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return String::new();
+    }
+
+    let upper_base = cleaned
+        .split('.')
+        .next()
+        .unwrap_or(&cleaned)
+        .trim()
+        .to_ascii_uppercase();
+    if RESERVED_WINDOWS_NAMES.contains(&upper_base.as_str()) {
+        cleaned = format!("_{cleaned}");
+    }
+
+    cleaned
+}
+
+pub fn render_target_subfolder(subfolder_template: &str, parsed: &ParsedReceipt) -> PathBuf {
+    let (year, month, day) = split_iso_date(&parsed.date);
+    let category = if parsed.category.trim().is_empty() {
+        "Lainnya"
+    } else {
+        parsed.category.trim()
+    };
+    let vendor = if parsed.vendor.trim().is_empty() {
+        "TanpaVendor"
+    } else {
+        parsed.vendor.trim()
+    };
+    let student = parsed.student_name.trim();
+    let currency = parsed.currency.trim();
+    let invoice = parsed.invoice.trim();
+    let date = parsed.date.trim();
+
+    let mut rel_path = PathBuf::new();
+    for raw_seg in subfolder_template.split(['/', '\\']) {
+        let trimmed = raw_seg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let has_date_token =
+            trimmed.contains("{year}") || trimmed.contains("{month}") || trimmed.contains("{date}");
+
+        let expanded = trimmed
+            .replace("{category}", category)
+            .replace("{year}", year)
+            .replace("{month}", month)
+            .replace("{day}", day)
+            .replace("{date}", date)
+            .replace("{vendor}", vendor)
+            .replace("{student}", student)
+            .replace("{currency}", currency)
+            .replace("{invoice}", invoice);
+
+        let sanitized = sanitize_folder_segment(&expanded);
+        if sanitized.is_empty() {
+            if has_date_token {
+                rel_path.push("Tanpa Tanggal");
+            }
+        } else {
+            rel_path.push(sanitized);
+        }
+    }
+
+    rel_path
+}
+
+pub fn format_subfolder_display(rel: &Path) -> String {
+    rel.components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(os) => Some(os.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn normalize_path_lexical(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    let leading_slash = raw.starts_with('/');
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        parts.push(seg);
+    }
+    let joined = parts.join("/");
+    let normalized = if leading_slash {
+        format!("/{joined}")
+    } else {
+        joined
+    };
+    normalized.to_ascii_lowercase()
+}
+
+fn canonicalish_key(path: &Path) -> String {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return normalize_path_lexical(&canon);
+    }
+    let mut cur = Some(path);
+    let mut tail_parts = Vec::new();
+    while let Some(p) = cur {
+        if let Ok(canon) = fs::canonicalize(p) {
+            let mut combined = canon;
+            for part in tail_parts.into_iter().rev() {
+                combined.push(part);
+            }
+            return normalize_path_lexical(&combined);
+        }
+        if let Some(name) = p.file_name() {
+            tail_parts.push(name.to_os_string());
+        }
+        cur = p.parent().filter(|parent| *parent != p);
+    }
+    normalize_path_lexical(path)
+}
+
+fn same_file_path(a: &Path, b: &Path) -> bool {
+    if a.exists() && b.exists() {
+        if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+            return normalize_path_lexical(&ca) == normalize_path_lexical(&cb);
+        }
+    }
+    canonicalish_key(a) == canonicalish_key(b)
+}
+
+fn same_dir_path(a: &Path, b: &Path) -> bool {
+    let a_exists = a.exists();
+    let b_exists = b.exists();
+    if a_exists && b_exists {
+        if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+            return normalize_path_lexical(&ca) == normalize_path_lexical(&cb);
+        }
+    } else if a_exists != b_exists {
+        return false;
+    }
+    canonicalish_key(a) == canonicalish_key(b)
+}
+
+fn normalize_dir_key(dir: &Path) -> String {
+    canonicalish_key(dir)
+}
+
+pub fn is_already_in_target_location(
+    source_path: &Path,
+    target_dir: &Path,
+    current_filename: &str,
+    base_target_filename: &str,
+) -> bool {
+    if !is_already_matching(current_filename, base_target_filename) {
+        return false;
+    }
+    if let Some(parent) = source_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        return same_dir_path(parent, target_dir);
+    }
+    // Cross-platform fallback when inspecting synthetic Windows-style paths on non-Windows hosts
+    let raw = source_path.to_string_lossy();
+    if let Some(idx) = raw.rfind(['/', '\\']) {
+        let parent_str = &raw[..idx];
+        return same_dir_path(Path::new(parent_str), target_dir);
+    }
+    same_dir_path(Path::new("."), target_dir)
+}
+
 pub fn resolve_batch_collisions(
     items: &[(PathBuf, String, bool)], // (source_path, base_target_filename, skip_collision)
 ) -> Vec<String> {
-    let mut claimed_per_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    let mapped: Vec<(PathBuf, PathBuf, String, bool)> = items
+        .iter()
+        .map(|(source_path, base_target, skip)| {
+            let parent = source_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            (source_path.clone(), parent, base_target.clone(), *skip)
+        })
+        .collect();
+    resolve_batch_targets(&mapped)
+}
+
+pub fn resolve_batch_targets(
+    items: &[(PathBuf, PathBuf, String, bool)], // (source_path, target_dir, base_target_filename, skip_collision)
+) -> Vec<String> {
+    let mut claimed_per_dir: HashMap<String, HashSet<String>> = HashMap::new();
     let mut resolved = Vec::with_capacity(items.len());
 
-    for (source_path, base_target, skip_collision) in items {
+    for (source_path, target_dir, base_target, skip_collision) in items {
         if *skip_collision {
             resolved.push(base_target.clone());
             continue;
         }
 
-        let parent = source_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let source_name_lower = source_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        let claimed = claimed_per_dir.entry(parent.clone()).or_default();
+        let dir_key = normalize_dir_key(target_dir);
+        let claimed = claimed_per_dir.entry(dir_key).or_default();
         let target_path = Path::new(base_target);
         let stem = target_path
             .file_stem()
@@ -216,8 +424,9 @@ pub fn resolve_batch_collisions(
 
         loop {
             let cand_lower = candidate.to_ascii_lowercase();
-            let disk_path = parent.join(&candidate);
-            let exists_other_on_disk = cand_lower != source_name_lower && disk_path.exists();
+            let disk_path = target_dir.join(&candidate);
+            let exists_other_on_disk =
+                disk_path.exists() && !same_file_path(source_path, &disk_path);
             let taken_in_batch = claimed.contains(&cand_lower);
 
             if !exists_other_on_disk && !taken_in_batch {
@@ -248,6 +457,8 @@ pub struct UndoEntry {
 pub struct UndoBatch {
     pub timestamp: String,
     pub entries: Vec<UndoEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -274,12 +485,17 @@ impl UndoHistory {
     }
 
     pub fn push_batch(&mut self, entries: Vec<UndoEntry>) {
+        self.push_batch_with_dirs(entries, Vec::new());
+    }
+
+    pub fn push_batch_with_dirs(&mut self, entries: Vec<UndoEntry>, created_dirs: Vec<PathBuf>) {
         if entries.is_empty() {
             return;
         }
         self.batches.push(UndoBatch {
             timestamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             entries,
+            created_dirs,
         });
         if self.batches.len() > MAX_UNDO_BATCHES {
             let overflow = self.batches.len() - MAX_UNDO_BATCHES;
@@ -290,6 +506,42 @@ impl UndoHistory {
     pub fn last_batch_len(&self) -> usize {
         self.batches.last().map(|b| b.entries.len()).unwrap_or(0)
     }
+}
+
+pub fn move_file_with_fallback(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(parent) = to.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(rename_err) => {
+            if !from.exists() || same_file_path(from, to) {
+                return Err(rename_err);
+            }
+            fs::copy(from, to)?;
+            if let Err(rm_err) = fs::remove_file(from) {
+                let _ = fs::remove_file(to);
+                return Err(rm_err);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn collect_missing_parent_dirs(target_file: &Path) -> Vec<PathBuf> {
+    let mut missing = Vec::new();
+    let mut cur = target_file.parent();
+    while let Some(dir) = cur {
+        if dir.as_os_str().is_empty() || dir.exists() {
+            break;
+        }
+        missing.push(dir.to_path_buf());
+        cur = dir.parent().filter(|p| *p != dir);
+    }
+    missing.reverse();
+    missing
 }
 
 #[derive(Debug, Clone)]
@@ -306,6 +558,8 @@ pub fn execute_renames(
 ) -> (Vec<RenameOutcome>, Option<String>) {
     let mut outcomes = Vec::with_capacity(plan.len());
     let mut succeeded_entries = Vec::new();
+    let mut created_dirs: Vec<PathBuf> = Vec::new();
+    let mut created_dir_keys: HashSet<String> = HashSet::new();
 
     for (idx, from_path, to_path) in plan {
         if from_path == to_path {
@@ -318,11 +572,7 @@ pub fn execute_renames(
             continue;
         }
 
-        if to_path.exists()
-            && !from_path
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&to_path.to_string_lossy())
-        {
+        if to_path.exists() && !same_file_path(from_path, to_path) {
             outcomes.push(RenameOutcome {
                 index: *idx,
                 from_path: from_path.clone(),
@@ -335,8 +585,16 @@ pub fn execute_renames(
             continue;
         }
 
-        match fs::rename(from_path, to_path) {
+        let newly_missing_dirs = collect_missing_parent_dirs(to_path);
+
+        match move_file_with_fallback(from_path, to_path) {
             Ok(()) => {
+                for dir in newly_missing_dirs {
+                    let key = normalize_dir_key(&dir);
+                    if created_dir_keys.insert(key) {
+                        created_dirs.push(dir);
+                    }
+                }
                 succeeded_entries.push(UndoEntry {
                     from_path: from_path.clone(),
                     to_path: to_path.clone(),
@@ -362,7 +620,7 @@ pub fn execute_renames(
     let mut history_err = None;
     if !succeeded_entries.is_empty() {
         let mut history = UndoHistory::load_from(history_path);
-        history.push_batch(succeeded_entries);
+        history.push_batch_with_dirs(succeeded_entries, created_dirs);
         if let Err(e) = history.save_to(history_path) {
             history_err = Some(e);
         }
@@ -383,6 +641,7 @@ pub fn undo_last_batch(history_path: &Path) -> Result<UndoReport, String> {
         return Err("Belum ada riwayat rename untuk dibatalkan.".to_string());
     };
 
+    let has_recorded_dirs = !batch.created_dirs.is_empty();
     let mut report = UndoReport::default();
     for entry in batch.entries.into_iter().rev() {
         if !entry.to_path.exists() {
@@ -391,24 +650,49 @@ pub fn undo_last_batch(history_path: &Path) -> Result<UndoReport, String> {
                 .push(format!("File tidak ditemukan: {}", entry.to_path.display()));
             continue;
         }
-        if entry.from_path.exists()
-            && !entry
-                .from_path
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&entry.to_path.to_string_lossy())
-        {
+        if entry.from_path.exists() && !same_file_path(&entry.from_path, &entry.to_path) {
             report.errors.push(format!(
                 "Nama asal sudah dipakai file lain: {}",
                 entry.from_path.display()
             ));
             continue;
         }
-        match fs::rename(&entry.to_path, &entry.from_path) {
-            Ok(()) => report.restored.push(entry),
+        match move_file_with_fallback(&entry.to_path, &entry.from_path) {
+            Ok(()) => {
+                if !has_recorded_dirs {
+                    // Fallback for legacy undo batches without recorded created_dirs:
+                    // walk up to 3 parent levels and prune empty auto-created subfolders.
+                    let from_parent = entry.from_path.parent();
+                    let mut cur_dir = entry.to_path.parent();
+                    for _ in 0..3 {
+                        let Some(dir) = cur_dir else {
+                            break;
+                        };
+                        if from_parent.is_some_and(|fp| same_dir_path(dir, fp)) {
+                            break;
+                        }
+                        if fs::remove_dir(dir).is_ok() {
+                            cur_dir = dir.parent();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                report.restored.push(entry);
+            }
             Err(e) => report.errors.push(format!(
                 "Gagal mengembalikan {}: {e}",
                 entry.to_path.display()
             )),
+        }
+    }
+
+    if has_recorded_dirs {
+        // Remove deepest auto-created directories first; non-empty dirs are safely left intact.
+        let mut dirs = batch.created_dirs;
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for dir in dirs {
+            let _ = fs::remove_dir(&dir);
         }
     }
 

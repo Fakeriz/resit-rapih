@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_TEMPLATE: &str = "{date}_{vendor}_{amount}";
+pub const DEFAULT_SUBFOLDER_TEMPLATE: &str = "{category}/{year}-{month}";
 pub const DEFAULT_GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
 pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
@@ -101,10 +102,26 @@ pub struct TeacherContact {
     pub student_keywords: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_subfolder_template() -> String {
+    DEFAULT_SUBFOLDER_TEMPLATE.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub template: String,
+    #[serde(default = "default_true")]
+    pub organize_into_folders: bool,
+    #[serde(default = "default_subfolder_template")]
+    pub subfolder_template: String,
+    #[serde(default)]
+    pub output_root_folder: Option<PathBuf>,
+    #[serde(default)]
+    pub scan_subfolders: bool,
     pub theme: ThemeMode,
     pub reduced_motion: bool,
     pub ocr_mode: OcrMode,
@@ -123,6 +140,10 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             template: DEFAULT_TEMPLATE.to_string(),
+            organize_into_folders: true,
+            subfolder_template: DEFAULT_SUBFOLDER_TEMPLATE.to_string(),
+            output_root_folder: None,
+            scan_subfolders: false,
             theme: ThemeMode::Light,
             reduced_motion: false,
             ocr_mode: OcrMode::OfflineOnly,

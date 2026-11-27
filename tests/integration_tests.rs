@@ -6,14 +6,17 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{Rgb, RgbImage};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, Stream};
-use resit_rapih::config::{AppConfig, TeacherContact, ThemeMode, WahaConfig};
+use resit_rapih::config::{
+    AppConfig, TeacherContact, ThemeMode, WahaConfig, DEFAULT_SUBFOLDER_TEMPLATE,
+};
 use resit_rapih::extractor::ocr_ai::parse_ai_json_response;
 use resit_rapih::extractor::ocr_offline::{reconstruct_physical_rows, OcrWordBox};
 use resit_rapih::extractor::pdf::extract_pdf;
 use resit_rapih::parser::{match_teacher_index, parse_receipt_text, ParsedReceipt};
 use resit_rapih::renamer::{
-    execute_renames, guard_windows_stem, is_already_matching, render_target_filename,
-    resolve_batch_collisions, undo_last_batch,
+    execute_renames, format_subfolder_display, guard_windows_stem, is_already_in_target_location,
+    is_already_matching, render_target_filename, render_target_subfolder, resolve_batch_collisions,
+    resolve_batch_targets, sanitize_folder_segment, undo_last_batch,
 };
 use resit_rapih::ui::{ResitRapihApp, SettingsTab, WahaTestState};
 use resit_rapih::waha::{
@@ -479,14 +482,20 @@ fn headless_egui_renders_light_dark_empty_loaded_inspector_and_settings() {
             app.render_ui(ctx);
         });
 
-        // 3. Settings modal Tab 1 (OCR & AI Vision)
+        // 3. Settings modal Tab 1 (Folder & Arsip)
         app.settings_open = true;
+        app.settings_tab = SettingsTab::FolderAndArchive;
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            app.render_ui(ctx);
+        });
+
+        // 3b. Settings modal Tab 2 (OCR & AI Vision)
         app.settings_tab = SettingsTab::OcrAndAi;
         let _ = ctx.run(raw_input.clone(), |ctx| {
             app.render_ui(ctx);
         });
 
-        // 4. Settings modal Tab 2 (WAHA & Daftar Guru)
+        // 4. Settings modal Tab 3 (WAHA & Daftar Guru)
         app.config.waha.base_url = "http://localhost:3000".to_string();
         app.config.teachers.push(TeacherContact {
             name: "Ustaz Mahmud".to_string(),
@@ -948,10 +957,285 @@ fn legacy_config_json_deserializes_with_waha_defaults() {
     let loaded = AppConfig::load_from(&cfg_path);
     assert_eq!(loaded.theme, ThemeMode::Dark);
     assert!(!loaded.reduced_motion);
+    assert!(loaded.organize_into_folders);
+    assert_eq!(loaded.subfolder_template, DEFAULT_SUBFOLDER_TEMPLATE);
+    assert!(loaded.output_root_folder.is_none());
+    assert!(!loaded.scan_subfolders);
     assert_eq!(loaded.waha.session, "default");
     assert!(loaded.waha.humanize_typing);
     assert!(loaded.waha.auto_prompt_after_rename);
     assert!(loaded.teachers.is_empty());
+}
+
+#[test]
+fn subfolder_sanitization_template_rendering_and_destination_collisions() {
+    // Sanitization preserves clean single spaces while removing illegal chars & reserved names
+    assert_eq!(sanitize_folder_segment("Yuran   Siswa"), "Yuran Siswa");
+    assert_eq!(sanitize_folder_segment("Ahmad Fauzi"), "Ahmad Fauzi");
+    assert_eq!(sanitize_folder_segment("CON"), "_CON");
+    assert_eq!(sanitize_folder_segment(".."), "");
+    assert_eq!(sanitize_folder_segment("."), "");
+    assert_eq!(sanitize_folder_segment("PT: A/B*C?"), "PT- A-B-C");
+    let long_seg = "A".repeat(90);
+    assert_eq!(sanitize_folder_segment(&long_seg).chars().count(), 64);
+
+    // {category}/{student} keeps student subfolder when present and skips cleanly when empty
+    let student_receipt = ParsedReceipt {
+        date: "2026-11-27".to_string(),
+        vendor: "MadrasahAlHikmah".to_string(),
+        amount: "RM150".to_string(),
+        currency: "RM".to_string(),
+        category: "Yuran Siswa".to_string(),
+        is_student_fee: true,
+        student_name: "Ahmad Fauzi".to_string(),
+        ..Default::default()
+    };
+    let grocery_receipt = ParsedReceipt {
+        date: "2026-11-27".to_string(),
+        vendor: "Indomaret".to_string(),
+        amount: "Rp125000".to_string(),
+        currency: "Rp".to_string(),
+        category: "Belanja".to_string(),
+        ..Default::default()
+    };
+    let empty_date_receipt = ParsedReceipt::default();
+
+    let sub_student = render_target_subfolder("{category}/{student}", &student_receipt);
+    assert_eq!(
+        format_subfolder_display(&sub_student),
+        "Yuran Siswa/Ahmad Fauzi"
+    );
+
+    let sub_grocery = render_target_subfolder("{category}/{student}", &grocery_receipt);
+    assert_eq!(format_subfolder_display(&sub_grocery), "Belanja");
+
+    let sub_default_missing =
+        render_target_subfolder(DEFAULT_SUBFOLDER_TEMPLATE, &empty_date_receipt);
+    assert_eq!(
+        format_subfolder_display(&sub_default_missing),
+        "Lainnya/Tanpa Tanggal"
+    );
+
+    // Destination-aware collision resolution across distinct source folders landing in same target_dir
+    let dir = tempdir().unwrap();
+    let src_a = dir.path().join("in_a");
+    let src_b = dir.path().join("in_b");
+    let dst_same = dir.path().join("archive").join("Belanja").join("2026-11");
+    let dst_other = dir.path().join("archive").join("Listrik").join("2026-11");
+    fs::create_dir_all(&src_a).unwrap();
+    fs::create_dir_all(&src_b).unwrap();
+    let fa = src_a.join("scan1.pdf");
+    let fb = src_b.join("scan2.pdf");
+    let fc = src_b.join("scan3.pdf");
+    fs::write(&fa, b"a").unwrap();
+    fs::write(&fb, b"b").unwrap();
+    fs::write(&fc, b"c").unwrap();
+
+    let resolved = resolve_batch_targets(&[
+        (
+            fa.clone(),
+            dst_same.clone(),
+            "2026-11-27_Indomaret_Rp50000.pdf".to_string(),
+            false,
+        ),
+        (
+            fb.clone(),
+            dst_same.clone(),
+            "2026-11-27_Indomaret_Rp50000.pdf".to_string(),
+            false,
+        ),
+        (
+            fc.clone(),
+            dst_other.clone(),
+            "2026-11-27_Indomaret_Rp50000.pdf".to_string(),
+            false,
+        ),
+    ]);
+    assert_eq!(
+        resolved,
+        vec![
+            "2026-11-27_Indomaret_Rp50000.pdf".to_string(),
+            "2026-11-27_Indomaret_Rp50000_2.pdf".to_string(),
+            "2026-11-27_Indomaret_Rp50000.pdf".to_string(),
+        ]
+    );
+
+    // Already-in-target-location check
+    let in_root = dir.path().join("2026-11-27_Indomaret_Rp50000.pdf");
+    fs::write(&in_root, b"root").unwrap();
+    assert!(!is_already_in_target_location(
+        &in_root,
+        &dst_same,
+        "2026-11-27_Indomaret_Rp50000.pdf",
+        "2026-11-27_Indomaret_Rp50000.pdf"
+    ));
+    fs::create_dir_all(&dst_same).unwrap();
+    let in_sub = dst_same.join("2026-11-27_Indomaret_Rp50000.pdf");
+    fs::write(&in_sub, b"sub").unwrap();
+    assert!(is_already_in_target_location(
+        &in_sub,
+        &dst_same,
+        "2026-11-27_Indomaret_Rp50000.pdf",
+        "2026-11-27_Indomaret_Rp50000.pdf"
+    ));
+}
+
+#[test]
+fn default_folder_grouping_organizes_mixed_receipts_and_undo_cleans_subfolders() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("Struk_Masuk");
+    fs::create_dir_all(&root).unwrap();
+    let cfg_path = dir.path().join("config.json");
+    let hist_path = dir.path().join("undo_history.json");
+
+    let f_indomaret = root.join("IMG_001.jpg");
+    let f_pln = root.join("tagihan_pln.pdf");
+    let f_yuran = root.join("resit_yuran.pdf");
+    fs::write(&f_indomaret, b"indomaret-bytes").unwrap();
+    fs::write(&f_pln, b"pln-bytes").unwrap();
+    fs::write(&f_yuran, b"yuran-bytes").unwrap();
+
+    // Default config has organize_into_folders == true & "{category}/{year}-{month}"
+    let mut cfg = AppConfig::default();
+    assert!(cfg.organize_into_folders);
+    assert_eq!(cfg.subfolder_template, "{category}/{year}-{month}");
+    cfg.waha.auto_prompt_after_rename = false;
+
+    let mut app = ResitRapihApp::new_for_test(cfg, cfg_path, hist_path);
+    app.active_folder = Some(root.clone());
+
+    app.push_test_item(
+        f_indomaret.clone(),
+        ParsedReceipt {
+            date: "2026-11-27".to_string(),
+            vendor: "Indomaret".to_string(),
+            amount: "Rp125000".to_string(),
+            currency: "Rp".to_string(),
+            category: "Belanja".to_string(),
+            ..Default::default()
+        },
+        String::new(),
+    );
+    app.push_test_item(
+        f_pln.clone(),
+        ParsedReceipt {
+            date: "2026-11-25".to_string(),
+            vendor: "PLN".to_string(),
+            amount: "Rp485000".to_string(),
+            currency: "Rp".to_string(),
+            category: "Listrik".to_string(),
+            ..Default::default()
+        },
+        String::new(),
+    );
+    app.push_test_item(
+        f_yuran.clone(),
+        ParsedReceipt {
+            date: "2026-11-27".to_string(),
+            vendor: "MadrasahAlHikmah".to_string(),
+            amount: "RM150".to_string(),
+            currency: "RM".to_string(),
+            category: "Yuran Siswa".to_string(),
+            is_student_fee: true,
+            student_name: "Ahmad Fauzi".to_string(),
+            ..Default::default()
+        },
+        String::new(),
+    );
+
+    app.rename_selected();
+
+    let dst_indomaret = root
+        .join("Belanja")
+        .join("2026-11")
+        .join("2026-11-27_Indomaret_Rp125000.jpg");
+    let dst_pln = root
+        .join("Listrik")
+        .join("2026-11")
+        .join("2026-11-25_PLN_Rp485000.pdf");
+    let dst_yuran = root
+        .join("Yuran Siswa")
+        .join("2026-11")
+        .join("2026-11-27_MadrasahAlHikmah_RM150.pdf");
+
+    assert!(dst_indomaret.exists() && !f_indomaret.exists());
+    assert!(dst_pln.exists() && !f_pln.exists());
+    assert!(dst_yuran.exists() && !f_yuran.exists());
+    assert_eq!(fs::read(&dst_yuran).unwrap(), b"yuran-bytes");
+
+    // Undo restores all files to root and cleans up every auto-created empty subfolder
+    app.perform_undo();
+    assert!(f_indomaret.exists() && !dst_indomaret.exists());
+    assert!(f_pln.exists() && !dst_pln.exists());
+    assert!(f_yuran.exists() && !dst_yuran.exists());
+    assert!(!root.join("Belanja").exists());
+    assert!(!root.join("Listrik").exists());
+    assert!(!root.join("Yuran Siswa").exists());
+    assert!(root.exists());
+}
+
+#[test]
+fn custom_output_root_folder_and_disabled_grouping_mode_work_and_undo() {
+    let dir = tempdir().unwrap();
+    let temp_in = dir.path().join("Downloads");
+    let temp_archive = dir.path().join("Arsip_Resit");
+    fs::create_dir_all(&temp_in).unwrap();
+    fs::create_dir_all(&temp_archive).unwrap();
+
+    let cfg_path = dir.path().join("config.json");
+    let hist_path = dir.path().join("undo_history.json");
+
+    // 1. Custom output_root_folder moves files from Downloads -> Arsip_Resit/<cat>/<yyyy-mm>/...
+    let f1 = temp_in.join("wa_struk_01.jpg");
+    fs::write(&f1, b"wa-bytes").unwrap();
+
+    let mut cfg = AppConfig {
+        output_root_folder: Some(temp_archive.clone()),
+        ..Default::default()
+    };
+    cfg.waha.auto_prompt_after_rename = false;
+
+    let mut app = ResitRapihApp::new_for_test(cfg, cfg_path.clone(), hist_path.clone());
+    app.active_folder = Some(temp_in.clone());
+    app.push_test_item(
+        f1.clone(),
+        ParsedReceipt {
+            date: "2026-11-27".to_string(),
+            vendor: "Tokopedia".to_string(),
+            amount: "Rp320000".to_string(),
+            currency: "Rp".to_string(),
+            category: "Belanja".to_string(),
+            ..Default::default()
+        },
+        String::new(),
+    );
+
+    app.rename_selected();
+
+    let archived = temp_archive
+        .join("Belanja")
+        .join("2026-11")
+        .join("2026-11-27_Tokopedia_Rp320000.jpg");
+    assert!(archived.exists() && !f1.exists());
+
+    // Undo restores back to Downloads, cleans Belanja/2026-11, preserves Arsip_Resit root
+    app.perform_undo();
+    assert!(f1.exists() && !archived.exists());
+    assert!(!temp_archive.join("Belanja").exists());
+    assert!(temp_archive.exists());
+
+    // 2. Optional OFF mode (organize_into_folders = false) renames in-place without subfolders
+    app.config.organize_into_folders = false;
+    app.recompute_targets();
+    app.rename_selected();
+
+    let in_place = temp_in.join("2026-11-27_Tokopedia_Rp320000.jpg");
+    assert!(in_place.exists() && !f1.exists());
+    assert!(!temp_in.join("Belanja").exists());
+    assert!(!temp_archive.join("Belanja").exists());
+
+    app.perform_undo();
+    assert!(f1.exists() && !in_place.exists());
 }
 
 #[test]

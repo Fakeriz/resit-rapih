@@ -111,6 +111,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             thumbnail: Some(make_synthetic_receipt_thumb()),
             texture: None,
             target_name: String::new(),
+            target_subfolder: PathBuf::new(),
+            target_dir: PathBuf::new(),
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
@@ -135,6 +137,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             thumbnail: None,
             texture: None,
             target_name: String::new(),
+            target_subfolder: PathBuf::new(),
+            target_dir: PathBuf::new(),
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
@@ -159,6 +163,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             thumbnail: None,
             texture: None,
             target_name: String::new(),
+            target_subfolder: PathBuf::new(),
+            target_dir: PathBuf::new(),
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
@@ -183,6 +189,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             thumbnail: None,
             texture: None,
             target_name: String::new(),
+            target_subfolder: PathBuf::new(),
+            target_dir: PathBuf::new(),
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
@@ -207,13 +215,15 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             thumbnail: None,
             texture: None,
             target_name: String::new(),
+            target_subfolder: PathBuf::new(),
+            target_dir: PathBuf::new(),
             selected: false,
             status: ItemStatus::NeedsReview("Perlu cek: nominal belum terbaca".into()),
             wa_sent_to: None,
         },
         QueueItem {
             id: 6,
-            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\2026-11-15_Pertamina_Rp250000.jpg"),
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\BBM\2026-11\2026-11-15_Pertamina_Rp250000.jpg"),
             original_name: "2026-11-15_Pertamina_Rp250000.jpg".into(),
             parsed: ParsedReceipt {
                 date: "2026-11-15".into(),
@@ -231,13 +241,15 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             thumbnail: None,
             texture: None,
             target_name: String::new(),
+            target_subfolder: PathBuf::new(),
+            target_dir: PathBuf::new(),
             selected: false,
             status: ItemStatus::AlreadyMatching,
             wa_sent_to: None,
         },
         QueueItem {
             id: 7,
-            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\2026-11-27_MadrasahAlHikmah_RM150.pdf"),
+            path: PathBuf::from(r"C:\Users\Admin\Documents\Struk_Nov_2026\Yuran Siswa\2026-11\2026-11-27_MadrasahAlHikmah_RM150.pdf"),
             original_name: "2026-11-27_MadrasahAlHikmah_RM150.pdf".into(),
             parsed: ParsedReceipt {
                 date: "2026-11-27".into(),
@@ -255,6 +267,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             thumbnail: None,
             texture: None,
             target_name: String::new(),
+            target_subfolder: PathBuf::new(),
+            target_dir: PathBuf::new(),
             selected: false,
             status: ItemStatus::Renamed,
             wa_sent_to: Some("Ustaz Mahmud".into()),
@@ -343,11 +357,18 @@ impl ShotHarness {
                 self.inner.open_waha_send_modal_for_items(&[7]);
             }
             5 => {
-                // Stage 5: Settings modal Tab 2 (WAHA & Daftar Guru)
+                // Stage 5: Settings modal Tab 3 (WAHA & Daftar Guru)
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.waha_modal.open = false;
                 configure_demo_waha(&mut self.inner);
                 self.inner.settings_tab = SettingsTab::WahaAndTeachers;
+                self.inner.settings_open = true;
+            }
+            6 => {
+                // Stage 6: Settings modal Tab 1 (Folder & Arsip)
+                self.inner.config.theme = ThemeMode::Light;
+                self.inner.waha_modal.open = false;
+                self.inner.settings_tab = SettingsTab::FolderAndArchive;
                 self.inner.settings_open = true;
             }
             _ => {}
@@ -361,7 +382,8 @@ impl ShotHarness {
             2 => "resit-rapih-settings.png",
             3 => "resit-rapih-empty.png",
             4 => "resit-rapih-waha-send.png",
-            _ => "resit-rapih-waha-settings.png",
+            5 => "resit-rapih-waha-settings.png",
+            _ => "resit-rapih-folders.png",
         }
     }
 }
@@ -369,6 +391,9 @@ impl ShotHarness {
 impl eframe::App for ShotHarness {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.set_pixels_per_point(1.25);
+        if self.frames_in_stage == 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorPosition(egui::pos2(6.0, 6.0)));
+        }
 
         let captured: Option<Arc<egui::ColorImage>> = ctx.input(|i| {
             i.raw.events.iter().find_map(|e| {
@@ -391,7 +416,7 @@ impl eframe::App for ShotHarness {
             self.stage += 1;
             self.frames_in_stage = 0;
             self.waiting_shot = false;
-            if self.stage >= 6 {
+            if self.stage >= 7 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
