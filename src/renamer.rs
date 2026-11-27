@@ -1,4 +1,4 @@
-use crate::parser::ParsedReceipt;
+use crate::parser::{format_person_slug, ParsedReceipt};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -104,12 +104,15 @@ pub fn render_target_filename(
         template
     };
 
+    let student_slug = format_person_slug(&parsed.student_name);
+
     let expanded = active_template
         .replace("{date}", parsed.date.trim())
         .replace("{year}", year)
         .replace("{month}", month)
         .replace("{day}", day)
         .replace("{vendor}", vendor_val)
+        .replace("{student}", &student_slug)
         .replace("{amount}", parsed.amount.trim())
         .replace("{invoice}", parsed.invoice.trim())
         .replace("{category}", parsed.category.trim())

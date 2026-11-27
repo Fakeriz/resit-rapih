@@ -22,6 +22,10 @@ Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk
   - **Undo Persisten (`Ctrl+Z`)** yang tersimpan di `%APPDATA%\ResitRapih\undo_history.json`.
 - **Auto-Watch Folder**:
   - Memantau folder secara real-time saat file baru masuk (menunggu proses unduh/scan selesai), dengan opsi langsung rename otomatis untuk file yang datanya sudah lengkap.
+- **Deteksi Resit Yuran Siswa & Kirim ke Guru via WAHA (WhatsApp HTTP API)**:
+  - Mengenali otomatis resit yuran sekolah/madrasah/SPP/talebe (Indonesia, Malaysia, Turki, Inggris) beserta **Nama Siswa** dan kategori `Yuran Siswa`.
+  - Setelah proses rename selesai, otomatis menampilkan dialog **Kirim Resit Yuran ke Guru via WAHA** dengan pencocokan Guru berdasarkan kata kunci siswa/kelas, pratinjau pesan WhatsApp yang dapat diedit, serta opsi kirim manual kapan saja dari **Inspektor Dokumen**.
+  - Mendukung pengiriman PDF sebagai dokumen (`/api/sendFile`), gambar JPG/PNG (`/api/sendImage` atau dokumen), simulasi mengetik alami (`startTyping`/`stopTyping`), dan tes koneksi sesi WAHA langsung dari aplikasi.
 - **Tema Terang & Gelap**:
   - Tema **Kertas Struk (Terang)** dan **Meja Malam (Gelap)** yang kontras dan nyaman dibaca.
 
@@ -43,18 +47,28 @@ Default template: `{date}_{vendor}_{amount}`
 | `{year}` | `2026` | Tahun 4 digit |
 | `{month}` | `11` | Bulan 2 digit |
 | `{day}` | `27` | Hari 2 digit |
-| `{vendor}` | `Indomaret` | Nama toko / penyedia layanan |
+| `{vendor}` | `Indomaret` | Nama toko / sekolah / penyedia layanan |
+| `{student}` | `AhmadFauzi` | Nama siswa/murid (khusus resit yuran siswa) |
 | `{amount}` | `Rp125000` | Mata uang + nominal total akhir |
 | `{invoice}` | `INV-20261101` | Nomor invoice / struk / resit |
-| `{category}` | `Belanja` | Kategori otomatis (`Listrik`, `Internet`, `Belanja`, dll.) |
+| `{category}` | `Yuran_Siswa` | Kategori otomatis (`Yuran Siswa`, `Listrik`, `Internet`, `Belanja`, dll.) |
 | `{orig}` | `IMG_2041` | Nama file asli tanpa ekstensi |
 
 ## Pengaturan AI Vision (Opsional)
 
-Buka tombol **Pengaturan OCR/AI** di pojok kanan atas:
+Buka tombol **Pengaturan** di pojok kanan atas (Tab **OCR & AI Vision**):
 - Pilih mode **Hibrida** (pakai OCR offline dulu, panggil AI hanya jika vendor/total belum ketemu) atau **Selalu AI Vision**.
 - Pilih **Google Gemini** (default endpoint `https://generativelanguage.googleapis.com`, model `gemini-2.5-flash`) atau **OpenAI Compatible** (default `https://api.openai.com/v1/chat/completions`, model `gpt-4o-mini`).
 - Tempel API Key dan klik **Simpan & Tutup**. Konfigurasi disimpan lokal di `%APPDATA%\ResitRapih\config.json`.
+
+## Pengaturan WAHA & Daftar Guru (Kirim Resit Yuran Siswa)
+
+Buka tombol **WAHA & Guru** di pojok kanan atas (atau Tab **WAHA & Daftar Guru** di jendela Pengaturan):
+1. Masukkan **URL Server WAHA** (contoh: `http://localhost:3000` atau `https://waha.domain.com`), **Nama Sesi** (default `default`), dan **API Key WAHA** (`X-Api-Key`, opsional jika server WAHA memakai autentikasi).
+2. Klik **Tes Koneksi WAHA** untuk memastikan sesi WhatsApp berstatus `WORKING`.
+3. Tambahkan kontak pada bagian **Daftar Guru** (Nama Guru, Nomor WA lokal seperti `0812...` / `012...` / `05...` atau internasional `+62...` / `+60...` / ID grup `@g.us`, serta **Kata Kunci Siswa/Kelas** opsional seperti `Ahmad Fauzi, Kelas 4A`).
+4. Sesuaikan **Template Pesan WAHA** jika diperlukan (variabel tersedia: `{guru}`, `{student}`, `{date}`, `{amount}`, `{vendor}`, `{invoice}`, `{category}`, `{filename}`).
+5. Saat Anda me-rename resit yang terdeteksi sebagai **Yuran Siswa**, dialog **Kirim Resit Yuran ke Guru via WAHA** akan muncul otomatis sehingga Anda dapat langsung memverifikasi Guru penerima, mengedit pesan, dan mengirim file resit yang baru di-rename. Untuk resit lain, tombol **Kirim via WAHA** juga tersedia di **Inspektor Dokumen**.
 
 ## Membangun Ulang dari Source
 

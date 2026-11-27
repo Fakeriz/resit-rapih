@@ -14,9 +14,10 @@ use std::path::Path;
 use std::time::Duration;
 
 const AI_SYSTEM_PROMPT: &str = "You extract structured fields from bills, invoices, and receipts. \
-Return ONLY a compact JSON object with keys: date (YYYY-MM-DD or empty), vendor (short clean merchant name without PT/CV/Sdn Bhd), \
+Return ONLY a compact JSON object with keys: date (YYYY-MM-DD or empty), vendor (short clean merchant or school name without PT/CV/Sdn Bhd), \
 amount (numeric total paid or amount due, ignore cash/change/subtotal), currency (Rp, RM, USD, EUR, TL, GBP, SGD, or empty), \
-invoice (invoice or receipt number or empty), category (one of Listrik, Internet, Air, BBM, Belanja, Makan, Transport, Kesehatan, Bank, Lainnya).";
+invoice (invoice or receipt number or empty), category (one of Yuran Siswa, Listrik, Internet, Air, BBM, Belanja, Makan, Transport, Kesehatan, Bank, Lainnya), \
+is_student_fee (boolean, true if tuition/SPP/yuran/school/madrasah student fee receipt), student_name (student full name or empty).";
 
 #[derive(Debug, Deserialize)]
 struct AiJsonReceipt {
@@ -32,6 +33,10 @@ struct AiJsonReceipt {
     invoice: String,
     #[serde(default)]
     category: String,
+    #[serde(default)]
+    is_student_fee: bool,
+    #[serde(default)]
+    student_name: String,
 }
 
 pub fn extract_with_ai_image(
@@ -218,6 +223,9 @@ pub fn parse_ai_json_response(raw: &str) -> Result<ParsedReceipt, String> {
 
     let vendor = format_vendor_slug(&dto.vendor);
 
+    let category = dto.category.trim().to_string();
+    let is_student_fee = dto.is_student_fee || category.eq_ignore_ascii_case("Yuran Siswa");
+
     Ok(ParsedReceipt {
         date: dto.date.trim().to_string(),
         date_from_file_mtime: false,
@@ -225,6 +233,12 @@ pub fn parse_ai_json_response(raw: &str) -> Result<ParsedReceipt, String> {
         amount,
         currency,
         invoice: dto.invoice.trim().to_string(),
-        category: dto.category.trim().to_string(),
+        category: if is_student_fee && category.is_empty() {
+            "Yuran Siswa".to_string()
+        } else {
+            category
+        },
+        is_student_fee,
+        student_name: dto.student_name.trim().to_string(),
     })
 }

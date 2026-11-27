@@ -1,10 +1,10 @@
 use eframe::egui;
 use image::RgbaImage;
-use resit_rapih::config::{AppConfig, ThemeMode};
+use resit_rapih::config::{AppConfig, TeacherContact, ThemeMode};
 use resit_rapih::extractor::{ExtractionSource, ThumbnailData};
 use resit_rapih::parser::ParsedReceipt;
 use resit_rapih::platform::generate_app_icon;
-use resit_rapih::ui::{ItemStatus, QueueItem, ResitRapihApp};
+use resit_rapih::ui::{ItemStatus, QueueItem, ResitRapihApp, SettingsTab, WahaTestState};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ fn make_synthetic_receipt_thumb() -> ThumbnailData {
         }
     };
 
-    // Indomaret-style top accent bar + title block
+    // Receipt top accent bar + title block
     fill_rect(42, 30, 218, 36, [22, 101, 52]);
     fill_rect(68, 46, 192, 56, [35, 35, 32]);
     fill_rect(56, 63, 204, 69, [130, 126, 118]);
@@ -103,6 +103,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
                 currency: "Rp".into(),
                 invoice: "INV-2711-0914".into(),
                 category: "Belanja".into(),
+                is_student_fee: false,
+                student_name: String::new(),
             },
             raw_text: "PT INDOMARCO PRISMATAMA\nTGL: 27/11/2026 09:14\nNO. NOTA: INV-2711-0914\nBERAS PREMIUM 5KG    74.500\nMINYAK GORENG 2L     36.500\nAIR MINERAL 1.5L     14.000\nTOTAL BAYAR      Rp 125.000\nTUNAI               150.000\nKEMBALI              25.000".into(),
             source: ExtractionSource::OfflineOcr,
@@ -111,6 +113,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             target_name: String::new(),
             selected: true,
             status: ItemStatus::Ready,
+            wa_sent_to: None,
         },
         QueueItem {
             id: 2,
@@ -124,6 +127,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
                 currency: "Rp".into(),
                 invoice: "PLN-5382910".into(),
                 category: "Listrik".into(),
+                is_student_fee: false,
+                student_name: String::new(),
             },
             raw_text: "PT PLN (PERSERO)\nBUKTI PEMBAYARAN TAGIHAN LISTRIK\nTanggal: 25 November 2026\nTotal Tagihan: Rp 485.000,-".into(),
             source: ExtractionSource::PdfDigital,
@@ -132,6 +137,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             target_name: String::new(),
             selected: true,
             status: ItemStatus::Ready,
+            wa_sent_to: None,
         },
         QueueItem {
             id: 3,
@@ -145,6 +151,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
                 currency: "Rp".into(),
                 invoice: "INV-8821904".into(),
                 category: "Belanja".into(),
+                is_student_fee: false,
+                student_name: String::new(),
             },
             raw_text: "TOKOPEDIA INVOICE\nTanggal: 24/11/2026\nTotal Belanja: Rp 1.250.000".into(),
             source: ExtractionSource::PdfDigital,
@@ -153,6 +161,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             target_name: String::new(),
             selected: true,
             status: ItemStatus::Ready,
+            wa_sent_to: None,
         },
         QueueItem {
             id: 4,
@@ -166,6 +175,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
                 currency: "Rp".into(),
                 invoice: "IH-122904".into(),
                 category: "Internet".into(),
+                is_student_fee: false,
+                student_name: String::new(),
             },
             raw_text: "INDIHOME BY TELKOMSEL\nTgl: 20 Nov 2026\nJumlah Tagihan: Rp 385.000".into(),
             source: ExtractionSource::PdfScannedOcr,
@@ -174,6 +185,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             target_name: String::new(),
             selected: true,
             status: ItemStatus::Ready,
+            wa_sent_to: None,
         },
         QueueItem {
             id: 5,
@@ -187,6 +199,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
                 currency: "Rp".into(),
                 invoice: String::new(),
                 category: "Makan".into(),
+                is_student_fee: false,
+                student_name: String::new(),
             },
             raw_text: "KOPI KENANGAN\n1x Kopi Kenangan Mantan".into(),
             source: ExtractionSource::OfflineOcr,
@@ -195,6 +209,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             target_name: String::new(),
             selected: false,
             status: ItemStatus::NeedsReview("Perlu cek: nominal belum terbaca".into()),
+            wa_sent_to: None,
         },
         QueueItem {
             id: 6,
@@ -208,6 +223,8 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
                 currency: "Rp".into(),
                 invoice: "SPBU-3412".into(),
                 category: "BBM".into(),
+                is_student_fee: false,
+                student_name: String::new(),
             },
             raw_text: "PERTAMINA SPBU 34.129\nPertamax: Rp 250.000".into(),
             source: ExtractionSource::OfflineOcr,
@@ -216,10 +233,39 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             target_name: String::new(),
             selected: false,
             status: ItemStatus::AlreadyMatching,
+            wa_sent_to: None,
         },
     ];
     app.selected_item_id = Some(1);
     app.recompute_targets();
+}
+
+fn configure_demo_waha(app: &mut ResitRapihApp) {
+    app.config.waha.base_url = "https://waha.madrasah.example.com".to_string();
+    app.config.waha.session = "default".to_string();
+    app.config.waha.api_key = "waha_live_demo_key_hidden".to_string();
+    app.config.waha.auto_prompt_after_rename = true;
+    app.config.waha.humanize_typing = true;
+    app.config.teachers = vec![
+        TeacherContact {
+            name: "Ustaz Mahmud".to_string(),
+            phone: "+60123456789".to_string(),
+            student_keywords: "Ahmad Fauzi, Kelas 4A".to_string(),
+        },
+        TeacherContact {
+            name: "Ustazah Fatimah".to_string(),
+            phone: "081234567890".to_string(),
+            student_keywords: "Siti Aisyah, Kelas 3B".to_string(),
+        },
+        TeacherContact {
+            name: "Grup Wali Kelas 4A".to_string(),
+            phone: "120363041234567890@g.us".to_string(),
+            student_keywords: "Tahfiz, Asrama".to_string(),
+        },
+    ];
+    app.waha_test_state = WahaTestState::Ok(
+        "Terhubung: Sesi 'default' aktif (WORKING) - Akun: Bendahara Madrasah".to_string(),
+    );
 }
 
 struct ShotHarness {
@@ -237,25 +283,77 @@ impl ShotHarness {
                 // Stage 0: Loaded Light theme ("Kertas Struk") + Inspector open
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.settings_open = false;
+                self.inner.waha_modal.open = false;
                 populate_demo_items(&mut self.inner);
             }
             1 => {
                 // Stage 1: Loaded Dark theme ("Meja Malam") + Inspector open
                 self.inner.config.theme = ThemeMode::Dark;
                 self.inner.settings_open = false;
+                self.inner.waha_modal.open = false;
             }
             2 => {
-                // Stage 2: Settings modal open in Light theme
+                // Stage 2: Settings modal Tab 1 (OCR & AI Vision) in Light theme
                 self.inner.config.theme = ThemeMode::Light;
+                self.inner.waha_modal.open = false;
+                self.inner.settings_tab = SettingsTab::OcrAndAi;
                 self.inner.settings_open = true;
             }
             3 => {
                 // Stage 3: Empty state dropzone in Light theme
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.settings_open = false;
+                self.inner.waha_modal.open = false;
                 self.inner.items.clear();
                 self.inner.selected_item_id = None;
                 self.inner.active_folder = None;
+            }
+            4 => {
+                // Stage 4: Post-rename "Kirim Resit Yuran ke Guru via WAHA" modal
+                self.inner.config.theme = ThemeMode::Light;
+                self.inner.settings_open = false;
+                configure_demo_waha(&mut self.inner);
+                populate_demo_items(&mut self.inner);
+                self.inner.items.insert(
+                    0,
+                    QueueItem {
+                        id: 99,
+                        path: PathBuf::from(
+                            r"C:\Users\Admin\Documents\Struk_Nov_2026\2026-11-27_MadrasahAlHikmah_RM150.pdf",
+                        ),
+                        original_name: "2026-11-27_MadrasahAlHikmah_RM150.pdf".into(),
+                        parsed: ParsedReceipt {
+                            date: "2026-11-27".into(),
+                            date_from_file_mtime: false,
+                            vendor: "MadrasahAlHikmah".into(),
+                            amount: "RM150".into(),
+                            currency: "RM".into(),
+                            invoice: "MAH-2026-088".into(),
+                            category: "Yuran Siswa".into(),
+                            is_student_fee: true,
+                            student_name: "Ahmad Fauzi".into(),
+                        },
+                        raw_text: "RESIT YURAN PENGAJIAN\nMadrasah Al-Hikmah\nTarikh: 27 Nov 2026\nNo. Resit: MAH-2026-088\nNama Murid: Ahmad Fauzi\nKelas: 4A\nJumlah Bayar: RM 150.00".into(),
+                        source: ExtractionSource::PdfDigital,
+                        thumbnail: None,
+                        texture: None,
+                        target_name: "2026-11-27_MadrasahAlHikmah_RM150.pdf".into(),
+                        selected: false,
+                        status: ItemStatus::Renamed,
+                        wa_sent_to: None,
+                    },
+                );
+                self.inner.selected_item_id = Some(99);
+                self.inner.recompute_targets();
+                self.inner.open_waha_send_modal_for_items(&[99]);
+            }
+            5 => {
+                // Stage 5: Settings modal Tab 2 (WAHA & Daftar Guru)
+                self.inner.config.theme = ThemeMode::Light;
+                self.inner.waha_modal.open = false;
+                configure_demo_waha(&mut self.inner);
+                self.inner.settings_tab = SettingsTab::WahaAndTeachers;
+                self.inner.settings_open = true;
             }
             _ => {}
         }
@@ -266,7 +364,9 @@ impl ShotHarness {
             0 => "resit-rapih-light.png",
             1 => "resit-rapih-dark.png",
             2 => "resit-rapih-settings.png",
-            _ => "resit-rapih-empty.png",
+            3 => "resit-rapih-empty.png",
+            4 => "resit-rapih-waha-send.png",
+            _ => "resit-rapih-waha-settings.png",
         }
     }
 }
@@ -296,7 +396,7 @@ impl eframe::App for ShotHarness {
             self.stage += 1;
             self.frames_in_stage = 0;
             self.waiting_shot = false;
-            if self.stage >= 4 {
+            if self.stage >= 6 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }

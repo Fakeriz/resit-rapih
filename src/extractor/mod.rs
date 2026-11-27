@@ -332,4 +332,13 @@ fn merge_ai_parsed(target: &mut ParsedReceipt, ai: ParsedReceipt, mtime: Option<
     if !ai.category.trim().is_empty() {
         target.category = ai.category;
     }
+    if ai.is_student_fee {
+        target.is_student_fee = true;
+        if target.category.trim().is_empty() || target.category == "Lainnya" {
+            target.category = "Yuran Siswa".to_string();
+        }
+    }
+    if !ai.student_name.trim().is_empty() {
+        target.student_name = ai.student_name;
+    }
 }

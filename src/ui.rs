@@ -1,10 +1,15 @@
-use crate::config::{AiProvider, AppConfig, OcrMode, ThemeMode};
+use crate::config::{
+    AiProvider, AppConfig, OcrMode, TeacherContact, ThemeMode, DEFAULT_WAHA_CAPTION_TEMPLATE,
+};
 use crate::extractor::{extract_document, ExtractionOutcome, ExtractionSource, ThumbnailData};
-use crate::parser::ParsedReceipt;
+use crate::parser::{match_teacher_index, ParsedReceipt};
 use crate::platform;
 use crate::renamer::{
     execute_renames, is_already_matching, render_target_filename, resolve_batch_collisions,
     undo_last_batch, UndoHistory,
+};
+use crate::waha::{
+    normalize_wa_chat_id, render_waha_caption, send_receipt_via_waha, test_waha_connection,
 };
 use crate::watcher::{is_supported_receipt_file, FolderWatcher, RecentRenames};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
@@ -14,9 +19,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Duration;
 
 const TEMPLATE_PRESETS: &[(&str, &str)] = &[
     ("Tanggal_Vendor_Total", "{date}_{vendor}_{amount}"),
+    (
+        "Tanggal_Kategori_Siswa_Total",
+        "{date}_{category}_{student}_{amount}",
+    ),
     (
         "Kategori_Tanggal_Vendor_Total",
         "{category}_{date}_{vendor}_{amount}",
@@ -32,6 +42,7 @@ const TEMPLATE_PRESETS: &[(&str, &str)] = &[
 ];
 
 const CATEGORIES: &[&str] = &[
+    "Yuran Siswa",
     "Belanja",
     "Listrik",
     "Internet",
@@ -91,6 +102,57 @@ enum BannerKind {
     Error,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    OcrAndAi,
+    WahaAndTeachers,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum WahaTestState {
+    #[default]
+    Idle,
+    Testing,
+    Ok(String),
+    Err(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WahaItemSendState {
+    Pending,
+    Sending,
+    Sent(String),
+    Failed(String),
+}
+
+pub struct WahaSendEntry {
+    pub item_id: u64,
+    pub file_path: PathBuf,
+    pub filename: String,
+    pub parsed: ParsedReceipt,
+    pub raw_text: String,
+    pub selected: bool,
+    pub teacher_idx: Option<usize>,
+    pub manual_name: String,
+    pub manual_phone: String,
+    pub caption: String,
+    pub caption_edited: bool,
+    pub send_state: WahaItemSendState,
+}
+
+#[derive(Default)]
+pub struct WahaSendModalState {
+    pub open: bool,
+    pub entries: Vec<WahaSendEntry>,
+    pub active_entry_idx: usize,
+    pub sending_in_progress: bool,
+    pub sending_done: usize,
+    pub sending_total: usize,
+    pub sending_label: String,
+    pub summary_msg: Option<(bool, String)>,
+}
+
 pub struct QueueItem {
     pub id: u64,
     pub path: PathBuf,
@@ -103,6 +165,7 @@ pub struct QueueItem {
     pub target_name: String,
     pub selected: bool,
     pub status: ItemStatus,
+    pub wa_sent_to: Option<String>,
 }
 
 struct ScannedItemMsg {
@@ -119,6 +182,23 @@ enum WorkerMsg {
     },
     ItemScanned(Box<ScannedItemMsg>),
     Finished,
+}
+
+enum WahaMsg {
+    TestResult(Result<String, String>),
+    SendProgress {
+        entry_idx: usize,
+        done: usize,
+        total: usize,
+        label: String,
+    },
+    SendItemResult {
+        entry_idx: usize,
+        item_id: u64,
+        recipient_label: String,
+        result: Result<String, String>,
+    },
+    SendFinished,
 }
 
 struct ScanProgress {
@@ -203,12 +283,22 @@ pub struct ResitRapihApp {
     pub search_query: String,
     pub status_filter: StatusFilter,
     pub settings_open: bool,
+    pub settings_tab: SettingsTab,
+    pub waha_modal: WahaSendModalState,
+    pub waha_test_state: WahaTestState,
     show_api_key: bool,
+    show_waha_api_key: bool,
     new_alias_from: String,
     new_alias_to: String,
+    new_teacher_name: String,
+    new_teacher_phone: String,
+    new_teacher_keywords: String,
+    new_teacher_error: Option<String>,
     next_id: u64,
     worker_tx: Sender<WorkerMsg>,
     worker_rx: Receiver<WorkerMsg>,
+    waha_tx: Sender<WahaMsg>,
+    waha_rx: Receiver<WahaMsg>,
     scan_progress: Option<ScanProgress>,
     watch_enabled: bool,
     watcher: Option<FolderWatcher>,
@@ -236,6 +326,7 @@ impl ResitRapihApp {
 
     fn build(config: AppConfig, config_path: PathBuf, history_path: PathBuf) -> Self {
         let (worker_tx, worker_rx) = mpsc::channel();
+        let (waha_tx, waha_rx) = mpsc::channel();
         let (watch_tx, watch_rx) = mpsc::channel();
         let undo_last_count = UndoHistory::load_from(&history_path).last_batch_len();
         let active_folder = config.last_folder.clone().filter(|p| p.is_dir());
@@ -250,12 +341,22 @@ impl ResitRapihApp {
             search_query: String::new(),
             status_filter: StatusFilter::All,
             settings_open: false,
+            settings_tab: SettingsTab::OcrAndAi,
+            waha_modal: WahaSendModalState::default(),
+            waha_test_state: WahaTestState::Idle,
             show_api_key: false,
+            show_waha_api_key: false,
             new_alias_from: String::new(),
             new_alias_to: String::new(),
+            new_teacher_name: String::new(),
+            new_teacher_phone: String::new(),
+            new_teacher_keywords: String::new(),
+            new_teacher_error: None,
             next_id: 1,
             worker_tx,
             worker_rx,
+            waha_tx,
+            waha_rx,
             scan_progress: None,
             watch_enabled: false,
             watcher: None,
@@ -288,9 +389,60 @@ impl ResitRapihApp {
             target_name: String::new(),
             selected: true,
             status: ItemStatus::Ready,
+            wa_sent_to: None,
         };
         self.items.push(item);
         self.recompute_targets();
+    }
+
+    pub fn open_waha_send_modal_for_items(&mut self, item_ids: &[u64]) {
+        let mut entries = Vec::new();
+        for &id in item_ids {
+            let Some(item) = self.items.iter().find(|i| i.id == id) else {
+                continue;
+            };
+            let teacher_idx =
+                match_teacher_index(&self.config.teachers, &item.parsed, &item.raw_text);
+            let teacher_name = teacher_idx
+                .and_then(|idx| self.config.teachers.get(idx))
+                .map(|t| t.name.as_str())
+                .unwrap_or("");
+            let caption = render_waha_caption(
+                &self.config.waha.caption_template,
+                teacher_name,
+                &item.parsed,
+                &item.original_name,
+            );
+            entries.push(WahaSendEntry {
+                item_id: item.id,
+                file_path: item.path.clone(),
+                filename: item.original_name.clone(),
+                parsed: item.parsed.clone(),
+                raw_text: item.raw_text.clone(),
+                selected: true,
+                teacher_idx,
+                manual_name: String::new(),
+                manual_phone: String::new(),
+                caption,
+                caption_edited: false,
+                send_state: WahaItemSendState::Pending,
+            });
+        }
+
+        if entries.is_empty() {
+            return;
+        }
+
+        self.waha_modal = WahaSendModalState {
+            open: true,
+            entries,
+            active_entry_idx: 0,
+            sending_in_progress: false,
+            sending_done: 0,
+            sending_total: 0,
+            sending_label: String::new(),
+            summary_msg: None,
+        };
     }
 
     fn save_config(&mut self) {
@@ -543,6 +695,7 @@ impl ResitRapihApp {
                                 target_name: String::new(),
                                 selected,
                                 status,
+                                wa_sent_to: None,
                             }
                         }
                         Err(err) => QueueItem {
@@ -557,6 +710,7 @@ impl ResitRapihApp {
                             target_name: String::new(),
                             selected: false,
                             status: ItemStatus::Error(err),
+                            wa_sent_to: None,
                         },
                     };
 
@@ -596,6 +750,88 @@ impl ResitRapihApp {
                 .collect();
             if !indices.is_empty() {
                 self.rename_indices(&indices);
+            }
+        }
+
+        // 3. WAHA background results
+        while let Ok(msg) = self.waha_rx.try_recv() {
+            match msg {
+                WahaMsg::TestResult(res) => {
+                    self.waha_test_state = match res {
+                        Ok(ok_msg) => WahaTestState::Ok(ok_msg),
+                        Err(err_msg) => WahaTestState::Err(err_msg),
+                    };
+                }
+                WahaMsg::SendProgress {
+                    entry_idx,
+                    done,
+                    total,
+                    label,
+                } => {
+                    self.waha_modal.sending_in_progress = true;
+                    self.waha_modal.sending_done = done;
+                    self.waha_modal.sending_total = total;
+                    self.waha_modal.sending_label = label;
+                    if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                        entry.send_state = WahaItemSendState::Sending;
+                    }
+                }
+                WahaMsg::SendItemResult {
+                    entry_idx,
+                    item_id,
+                    recipient_label,
+                    result,
+                } => match result {
+                    Ok(ok_detail) => {
+                        if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                            entry.send_state = WahaItemSendState::Sent(ok_detail);
+                            entry.selected = false;
+                        }
+                        if let Some(item) = self.items.iter_mut().find(|i| i.id == item_id) {
+                            item.wa_sent_to = Some(recipient_label);
+                        }
+                    }
+                    Err(err_msg) => {
+                        if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                            entry.send_state = WahaItemSendState::Failed(err_msg);
+                        }
+                    }
+                },
+                WahaMsg::SendFinished => {
+                    self.waha_modal.sending_in_progress = false;
+                    self.waha_modal.sending_done = self.waha_modal.sending_total;
+                    let sent_n = self
+                        .waha_modal
+                        .entries
+                        .iter()
+                        .filter(|e| matches!(e.send_state, WahaItemSendState::Sent(_)))
+                        .count();
+                    let fail_n = self
+                        .waha_modal
+                        .entries
+                        .iter()
+                        .filter(|e| matches!(e.send_state, WahaItemSendState::Failed(_)))
+                        .count();
+                    if fail_n == 0 && sent_n > 0 {
+                        let msg = format!("Berhasil mengirim {sent_n} resit ke Guru via WAHA.");
+                        self.waha_modal.summary_msg = Some((true, msg.clone()));
+                        self.banner = Some((BannerKind::Success, msg));
+                    } else if fail_n > 0 {
+                        let first_err = self
+                            .waha_modal
+                            .entries
+                            .iter()
+                            .find_map(|e| match &e.send_state {
+                                WahaItemSendState::Failed(m) => Some(m.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        let msg =
+                            format!("Terkirim {sent_n} resit, gagal {fail_n} resit: {first_err}");
+                        self.waha_modal.summary_msg = Some((false, msg.clone()));
+                        self.banner = Some((BannerKind::Error, msg));
+                    }
+                }
             }
         }
     }
@@ -714,6 +950,7 @@ impl ResitRapihApp {
         let (outcomes, history_err) = execute_renames(&plan, &self.history_path);
         let mut ok_count = 0usize;
         let mut err_msgs = Vec::new();
+        let mut renamed_student_fee_ids = Vec::new();
 
         for outcome in outcomes {
             if let Some(item) = self.items.get_mut(outcome.index) {
@@ -730,6 +967,11 @@ impl ResitRapihApp {
                             .to_string();
                         item.selected = false;
                         item.status = ItemStatus::Renamed;
+                        if item.parsed.is_student_fee
+                            || item.parsed.category.eq_ignore_ascii_case("Yuran Siswa")
+                        {
+                            renamed_student_fee_ids.push(item.id);
+                        }
                     }
                     Err(e) => {
                         item.status = ItemStatus::Error(e.clone());
@@ -760,6 +1002,10 @@ impl ResitRapihApp {
                     err_msgs.first().cloned().unwrap_or_default()
                 ),
             ));
+        }
+
+        if !renamed_student_fee_ids.is_empty() && self.config.waha.auto_prompt_after_rename {
+            self.open_waha_send_modal_for_items(&renamed_student_fee_ids);
         }
     }
 
@@ -889,6 +1135,8 @@ impl ResitRapihApp {
                     || item.parsed.vendor.to_ascii_lowercase().contains(&q)
                     || item.parsed.amount.to_ascii_lowercase().contains(&q)
                     || item.parsed.date.to_ascii_lowercase().contains(&q)
+                    || item.parsed.student_name.to_ascii_lowercase().contains(&q)
+                    || item.parsed.category.to_ascii_lowercase().contains(&q)
                     || item.target_name.to_ascii_lowercase().contains(&q)
             })
             .map(|(i, _)| i)
@@ -973,6 +1221,11 @@ impl ResitRapihApp {
             self.render_settings_modal(ctx, p);
         }
 
+        // Post-Rename / Manual WAHA Send Modal
+        if self.waha_modal.open {
+            self.render_waha_send_modal(ctx, p);
+        }
+
         // File Hover Overlay for Drag & Drop
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if hovering {
@@ -1032,13 +1285,19 @@ impl ResitRapihApp {
         });
 
         if esc {
-            if self.settings_open {
+            if self.waha_modal.open && !self.waha_modal.sending_in_progress {
+                self.waha_modal.open = false;
+            } else if self.settings_open {
                 self.settings_open = false;
             } else if !any_text_focused && self.selected_item_id.is_some() {
                 self.selected_item_id = None;
             }
         }
-        if !any_text_focused && !self.settings_open && (arrow_down || arrow_up) {
+        if !any_text_focused
+            && !self.settings_open
+            && !self.waha_modal.open
+            && (arrow_down || arrow_up)
+        {
             let visible = self.visible_item_indices();
             if !visible.is_empty() {
                 let current_pos = self
@@ -1069,7 +1328,7 @@ impl ResitRapihApp {
         let cur_theme = self.config.theme;
         let folder_clone = self.active_folder.clone();
         let mut toggle_theme = false;
-        let mut open_settings = false;
+        let mut open_settings_tab: Option<SettingsTab> = None;
 
         egui::Sides::new().show(
             ui,
@@ -1168,11 +1427,19 @@ impl ResitRapihApp {
                 }
 
                 if ui
-                    .button(RichText::new("Pengaturan OCR/AI").color(p.ink))
-                    .on_hover_text("Atur OCR offline, Gemini/OpenAI Vision, dan alias vendor")
+                    .button(RichText::new("WAHA & Guru").color(p.ink))
+                    .on_hover_text("Atur koneksi WhatsApp WAHA dan daftar kontak Guru")
                     .clicked()
                 {
-                    open_settings = true;
+                    open_settings_tab = Some(SettingsTab::WahaAndTeachers);
+                }
+
+                if ui
+                    .button(RichText::new("Pengaturan").color(p.ink))
+                    .on_hover_text("Pengaturan OCR, AI Vision, WAHA, dan Daftar Guru")
+                    .clicked()
+                {
+                    open_settings_tab = Some(SettingsTab::OcrAndAi);
                 }
 
                 let theme_btn_text = match cur_theme {
@@ -1194,7 +1461,8 @@ impl ResitRapihApp {
             self.save_config();
             self.apply_theme(ctx);
         }
-        if open_settings {
+        if let Some(tab) = open_settings_tab {
+            self.settings_tab = tab;
             self.settings_open = true;
         }
     }
@@ -1212,7 +1480,7 @@ impl ResitRapihApp {
 
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.config.template)
-                    .desired_width(195.0)
+                    .desired_width(162.0)
                     .hint_text("{date}_{vendor}_{amount}"),
             );
             if resp.changed() {
@@ -1221,7 +1489,7 @@ impl ResitRapihApp {
 
             egui::ComboBox::from_id_salt("template_preset_combo")
                 .selected_text("Preset")
-                .width(110.0)
+                .width(84.0)
                 .show_ui(ui, |ui| {
                     for (label, tpl) in TEMPLATE_PRESETS {
                         if ui
@@ -1234,7 +1502,14 @@ impl ResitRapihApp {
                     }
                 });
 
-            for token in ["{date}", "{vendor}", "{amount}", "{category}", "{invoice}"] {
+            for token in [
+                "{date}",
+                "{vendor}",
+                "{student}",
+                "{amount}",
+                "{category}",
+                "{invoice}",
+            ] {
                 let chip =
                     egui::Button::new(RichText::new(format!("+{token}")).size(11.5).color(p.ink))
                         .fill(p.subtle)
@@ -1259,6 +1534,8 @@ impl ResitRapihApp {
                 currency: "Rp".to_string(),
                 invoice: "INV402".to_string(),
                 category: "Belanja".to_string(),
+                is_student_fee: false,
+                student_name: "Ahmad Fauzi".to_string(),
             };
             let example_name =
                 render_target_filename(&self.config.template, &sample, Path::new("struk.pdf"));
@@ -1487,10 +1764,8 @@ impl ResitRapihApp {
             .show(ui, |ui| {
                 let avail_height = ui.available_height().max(200.0);
                 let avail_w = ui.available_width();
-                let orig_col_w = (avail_w * 0.19).clamp(100.0, 175.0);
-                let vendor_col_w = (avail_w * 0.12).clamp(72.0, 115.0);
-                let fixed_sum = 26.0 + orig_col_w + 84.0 + vendor_col_w + 84.0 + 96.0 + 64.0;
-                let preview_col_w = (avail_w - fixed_sum).max(140.0);
+                let orig_col_w = (avail_w * 0.18).clamp(95.0, 150.0);
+                let vendor_col_w = (avail_w * 0.11).clamp(68.0, 102.0);
                 TableBuilder::new(ui)
                     .striped(true)
                     .resizable(true)
@@ -1499,11 +1774,11 @@ impl ResitRapihApp {
                     .min_scrolled_height(avail_height)
                     .max_scroll_height(avail_height)
                     .column(Column::exact(26.0))
-                    .column(Column::initial(orig_col_w).at_least(95.0).clip(true))
-                    .column(Column::exact(84.0))
-                    .column(Column::initial(vendor_col_w).at_least(70.0).clip(true))
-                    .column(Column::exact(84.0))
-                    .column(Column::initial(preview_col_w).at_least(130.0).clip(true))
+                    .column(Column::initial(orig_col_w).at_least(90.0).clip(true))
+                    .column(Column::exact(82.0))
+                    .column(Column::initial(vendor_col_w).at_least(66.0).clip(true))
+                    .column(Column::exact(78.0))
+                    .column(Column::remainder().at_least(120.0).clip(true))
                     .column(Column::exact(96.0))
                     .header(26.0, |mut header| {
                         header.col(|ui| {
@@ -1602,13 +1877,29 @@ impl ResitRapihApp {
                                 .on_hover_text(&item.target_name);
                             });
                             row.col(|ui| {
-                                let (fg, bg) = match &item.status {
-                                    ItemStatus::Ready => (p.ready_fg, p.ready_bg),
-                                    ItemStatus::NeedsReview(_) => (p.review_fg, p.review_bg),
-                                    ItemStatus::AlreadyMatching | ItemStatus::Renamed => {
-                                        (p.done_fg, p.done_bg)
-                                    }
-                                    ItemStatus::Error(_) => (p.err_fg, p.err_bg),
+                                let (label, fg, bg, tooltip) = if let Some(guru) = &item.wa_sent_to
+                                {
+                                    (
+                                        "Terkirim WA",
+                                        p.ready_fg,
+                                        p.ready_bg,
+                                        Some(format!("Resit sudah dikirim via WAHA ke {guru}")),
+                                    )
+                                } else {
+                                    let (fg, bg) = match &item.status {
+                                        ItemStatus::Ready => (p.ready_fg, p.ready_bg),
+                                        ItemStatus::NeedsReview(_) => (p.review_fg, p.review_bg),
+                                        ItemStatus::AlreadyMatching | ItemStatus::Renamed => {
+                                            (p.done_fg, p.done_bg)
+                                        }
+                                        ItemStatus::Error(_) => (p.err_fg, p.err_bg),
+                                    };
+                                    (
+                                        item.status.label(),
+                                        fg,
+                                        bg,
+                                        item.status.detail().map(str::to_string),
+                                    )
                                 };
                                 let badge = egui::Frame::new()
                                     .fill(bg)
@@ -1616,13 +1907,10 @@ impl ResitRapihApp {
                                     .inner_margin(Margin::symmetric(8, 2))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new(item.status.label())
-                                                .strong()
-                                                .size(11.0)
-                                                .color(fg),
+                                            RichText::new(label).strong().size(11.0).color(fg),
                                         );
                                     });
-                                if let Some(detail) = item.status.detail() {
+                                if let Some(detail) = tooltip {
                                     badge.response.on_hover_text(detail);
                                 }
                             });
@@ -1658,6 +1946,7 @@ impl ResitRapihApp {
         let mut close_inspector = false;
         let mut field_edited = false;
         let mut rename_this = false;
+        let mut send_waha_this = false;
         let mut open_location = false;
 
         ui.horizontal(|ui| {
@@ -1692,6 +1981,15 @@ impl ResitRapihApp {
             if let Some(detail) = item.status.detail() {
                 ui.add_space(4.0);
                 ui.label(RichText::new(detail).size(11.5).color(p.review_fg));
+            }
+            if let Some(guru) = &item.wa_sent_to {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("Terkirim WA ke: {guru}"))
+                        .strong()
+                        .size(11.5)
+                        .color(p.ready_fg),
+                );
             }
 
             // Lazy upload thumbnail texture
@@ -1815,11 +2113,44 @@ impl ResitRapihApp {
                                     .clicked()
                                 {
                                     item.parsed.category = cat.to_string();
+                                    item.parsed.is_student_fee = cat == "Yuran Siswa";
                                     field_edited = true;
                                 }
                             }
                         });
                     ui.end_row();
+
+                    ui.label(RichText::new("Yuran:").size(12.0).color(p.muted));
+                    if ui
+                        .checkbox(&mut item.parsed.is_student_fee, "Resit Yuran Siswa")
+                        .changed()
+                    {
+                        if item.parsed.is_student_fee {
+                            item.parsed.category = "Yuran Siswa".to_string();
+                        } else if item.parsed.category == "Yuran Siswa" {
+                            item.parsed.category = "Lainnya".to_string();
+                        }
+                        field_edited = true;
+                    }
+                    ui.end_row();
+
+                    if item.parsed.is_student_fee
+                        || item.parsed.category == "Yuran Siswa"
+                        || !item.parsed.student_name.is_empty()
+                    {
+                        ui.label(RichText::new("Nama Siswa:").size(12.0).color(p.muted));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut item.parsed.student_name)
+                                    .desired_width(185.0)
+                                    .hint_text("Nama siswa / murid"),
+                            )
+                            .changed()
+                        {
+                            field_edited = true;
+                        }
+                        ui.end_row();
+                    }
                 });
 
             ui.add_space(10.0);
@@ -1844,13 +2175,20 @@ impl ResitRapihApp {
                 });
 
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let can_rename = !item.status.is_done();
                 let btn =
                     egui::Button::new(RichText::new("Rename File Ini").strong().color(p.accent_fg))
                         .fill(p.accent);
                 if ui.add_enabled(can_rename, btn).clicked() {
                     rename_this = true;
+                }
+                if ui
+                    .button(RichText::new("Kirim via WAHA").color(p.ink))
+                    .on_hover_text("Kirim resit ini ke Guru via WhatsApp (WAHA)")
+                    .clicked()
+                {
+                    send_waha_this = true;
                 }
                 if ui.button("Buka Lokasi File").clicked() {
                     open_location = true;
@@ -1899,6 +2237,9 @@ impl ResitRapihApp {
         }
         if rename_this {
             self.rename_indices(&[idx]);
+        }
+        if send_waha_this {
+            self.open_waha_send_modal_for_items(&[sel_id]);
         }
         if open_location {
             let path = self.items[idx].path.clone();
@@ -1952,166 +2293,193 @@ impl ResitRapihApp {
         });
     }
 
+    fn start_waha_connection_test(&mut self, ctx: &egui::Context) {
+        self.waha_test_state = WahaTestState::Testing;
+        let cfg = self.config.waha.clone();
+        let tx = self.waha_tx.clone();
+        let repaint_ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = test_waha_connection(&cfg);
+            let _ = tx.send(WahaMsg::TestResult(res));
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn start_waha_send_batch(&mut self, ctx: &egui::Context) {
+        if self.config.waha.base_url.trim().is_empty() {
+            self.waha_modal.summary_msg = Some((
+                false,
+                "URL server WAHA belum diatur. Klik 'Buka Pengaturan WAHA & Guru' terlebih dahulu."
+                    .to_string(),
+            ));
+            return;
+        }
+
+        let mut jobs: Vec<(usize, u64, PathBuf, String, String, String)> = Vec::new();
+        for (entry_idx, entry) in self.waha_modal.entries.iter().enumerate() {
+            if !entry.selected {
+                continue;
+            }
+            let (recipient_label, raw_phone) = match entry.teacher_idx {
+                Some(t_idx) => match self.config.teachers.get(t_idx) {
+                    Some(t) => (t.name.clone(), t.phone.clone()),
+                    None => {
+                        self.waha_modal.summary_msg = Some((
+                            false,
+                            format!(
+                                "Kontak Guru untuk '{}' tidak ditemukan. Pilih ulang penerima.",
+                                entry.filename
+                            ),
+                        ));
+                        return;
+                    }
+                },
+                None => {
+                    let lbl = if entry.manual_name.trim().is_empty() {
+                        entry.manual_phone.trim().to_string()
+                    } else {
+                        entry.manual_name.trim().to_string()
+                    };
+                    (lbl, entry.manual_phone.clone())
+                }
+            };
+
+            let normalized_chat_id = match normalize_wa_chat_id(&raw_phone) {
+                Ok((_, jid)) => jid,
+                Err(e) => {
+                    self.waha_modal.summary_msg = Some((
+                        false,
+                        format!("Nomor WA untuk '{}' tidak valid: {e}", entry.filename),
+                    ));
+                    return;
+                }
+            };
+
+            jobs.push((
+                entry_idx,
+                entry.item_id,
+                entry.file_path.clone(),
+                recipient_label,
+                normalized_chat_id,
+                entry.caption.clone(),
+            ));
+        }
+
+        if jobs.is_empty() {
+            self.waha_modal.summary_msg = Some((
+                false,
+                "Pilih minimal satu resit untuk dikirim via WAHA.".to_string(),
+            ));
+            return;
+        }
+
+        let total = jobs.len();
+        self.waha_modal.sending_in_progress = true;
+        self.waha_modal.sending_done = 0;
+        self.waha_modal.sending_total = total;
+        self.waha_modal.sending_label = format!("Menyiapkan pengiriman {total} resit...");
+        self.waha_modal.summary_msg = None;
+
+        let waha_cfg = self.config.waha.clone();
+        let tx = self.waha_tx.clone();
+        let repaint_ctx = ctx.clone();
+
+        thread::spawn(move || {
+            for (job_pos, (entry_idx, item_id, file_path, recipient_label, chat_id, caption)) in
+                jobs.into_iter().enumerate()
+            {
+                let _ = tx.send(WahaMsg::SendProgress {
+                    entry_idx,
+                    done: job_pos,
+                    total,
+                    label: format!(
+                        "Mengirim {} / {} resit ke {}...",
+                        job_pos + 1,
+                        total,
+                        recipient_label
+                    ),
+                });
+                repaint_ctx.request_repaint();
+
+                let result = send_receipt_via_waha(&waha_cfg, &chat_id, &file_path, &caption);
+                let _ = tx.send(WahaMsg::SendItemResult {
+                    entry_idx,
+                    item_id,
+                    recipient_label,
+                    result,
+                });
+                repaint_ctx.request_repaint();
+
+                if job_pos + 1 < total {
+                    thread::sleep(Duration::from_millis(1500));
+                }
+            }
+            let _ = tx.send(WahaMsg::SendFinished);
+            repaint_ctx.request_repaint();
+        });
+    }
+
     fn render_settings_modal(&mut self, ctx: &egui::Context, p: Palette) {
         let mut open = self.settings_open;
         let mut close_clicked = false;
         let mut should_save = false;
+        let mut trigger_waha_test = false;
 
-        egui::Window::new("Pengaturan OCR, AI Vision, dan Alias Vendor")
+        let screen_center = ctx.screen_rect().center();
+        let scroll_max_h = (ctx.screen_rect().height() - 210.0).clamp(240.0, 470.0);
+
+        egui::Window::new("Pengaturan ResitRapih")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(540.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(screen_center)
+            .default_width(640.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new("Mode Pembacaan Dokumen").strong().color(p.ink));
-                for mode in [
-                    OcrMode::OfflineOnly,
-                    OcrMode::HybridAiFallback,
-                    OcrMode::AiVisionAlways,
-                ] {
-                    if ui
-                        .radio_value(&mut self.config.ocr_mode, mode, mode.label())
-                        .changed()
-                    {
-                        should_save = true;
-                    }
-                }
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("AI Vision API (Opsional untuk Mode Hibrida / AI)")
-                        .strong()
-                        .color(p.ink),
-                );
-                ui.add_space(4.0);
-
-                egui::Grid::new("ai_settings_grid")
-                    .num_columns(2)
-                    .spacing([10.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Provider:");
-                        ui.horizontal(|ui| {
-                            let mut provider = self.config.ai_provider;
-                            if ui
-                                .radio_value(&mut provider, AiProvider::Gemini, AiProvider::Gemini.label())
-                                .changed()
-                            {
-                                self.config.apply_provider_defaults(provider);
-                                should_save = true;
-                            }
-                            if ui
-                                .radio_value(
-                                    &mut provider,
-                                    AiProvider::OpenAiCompatible,
-                                    AiProvider::OpenAiCompatible.label(),
-                                )
-                                .changed()
-                            {
-                                self.config.apply_provider_defaults(provider);
-                                should_save = true;
-                            }
-                        });
-                        ui.end_row();
-
-                        ui.label("Endpoint URL:");
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.config.ai_endpoint)
-                                    .desired_width(340.0),
-                            )
-                            .changed()
-                        {
-                            should_save = true;
-                        }
-                        ui.end_row();
-
-                        ui.label("Model:");
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.config.ai_model)
-                                    .desired_width(240.0),
-                            )
-                            .changed()
-                        {
-                            should_save = true;
-                        }
-                        ui.end_row();
-
-                        ui.label("API Key:");
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut self.config.ai_api_key)
-                                        .password(!self.show_api_key)
-                                        .desired_width(260.0)
-                                        .hint_text("Tempel API key di sini"),
-                                )
-                                .changed()
-                            {
-                                should_save = true;
-                            }
-                            let toggle_lbl = if self.show_api_key { "Sembunyikan" } else { "Lihat" };
-                            if ui.small_button(toggle_lbl).clicked() {
-                                self.show_api_key = !self.show_api_key;
-                            }
-                        });
-                        ui.end_row();
-                    });
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.label(RichText::new("Alias Vendor Kustom").strong().color(p.ink));
-                ui.label(
-                    RichText::new(
-                        "Contoh: jika di struk tertulis 'KOPERASI MAJU', ubah otomatis menjadi 'KoperasiMaju'.",
-                    )
-                    .size(11.5)
-                    .color(p.muted),
-                );
-                ui.add_space(4.0);
-
+                // Tab header bar
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.new_alias_from)
-                            .desired_width(180.0)
-                            .hint_text("Teks di struk"),
-                    );
-                    ui.label("->");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.new_alias_to)
-                            .desired_width(160.0)
-                            .hint_text("Nama vendor singkat"),
-                    );
-                    if ui.button("Tambah").clicked() {
-                        let from = self.new_alias_from.trim().to_string();
-                        let to = self.new_alias_to.trim().to_string();
-                        if !from.is_empty() && !to.is_empty() {
-                            self.config.custom_vendor_aliases.push((from, to));
-                            self.new_alias_from.clear();
-                            self.new_alias_to.clear();
-                            should_save = true;
+                    for (tab, label) in [
+                        (SettingsTab::OcrAndAi, "OCR & AI Vision"),
+                        (SettingsTab::WahaAndTeachers, "WAHA & Daftar Guru"),
+                    ] {
+                        let active = self.settings_tab == tab;
+                        let btn = egui::Button::new(
+                            RichText::new(label).strong().size(13.0).color(if active {
+                                p.accent_fg
+                            } else {
+                                p.ink
+                            }),
+                        )
+                        .fill(if active { p.accent } else { p.subtle })
+                        .min_size(Vec2::new(155.0, 28.0));
+                        if ui.add(btn).clicked() {
+                            self.settings_tab = tab;
                         }
                     }
                 });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
 
-                let mut remove_idx = None;
-                for (i, (from, to)) in self.config.custom_vendor_aliases.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{from} -> {to}"));
-                        if ui.small_button("Hapus").clicked() {
-                            remove_idx = Some(i);
+                egui::ScrollArea::vertical()
+                    .max_height(scroll_max_h)
+                    .show(ui, |ui| match self.settings_tab {
+                        SettingsTab::OcrAndAi => {
+                            self.render_settings_tab_ocr_ai(ui, p, &mut should_save);
+                        }
+                        SettingsTab::WahaAndTeachers => {
+                            self.render_settings_tab_waha_teachers(
+                                ui,
+                                p,
+                                &mut should_save,
+                                &mut trigger_waha_test,
+                            );
                         }
                     });
-                }
-                if let Some(i) = remove_idx {
-                    self.config.custom_vendor_aliases.remove(i);
-                    should_save = true;
-                }
 
-                ui.add_space(12.0);
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
@@ -2132,13 +2500,1003 @@ impl ResitRapihApp {
         if should_save {
             self.save_config();
         }
+        if trigger_waha_test {
+            self.start_waha_connection_test(ctx);
+        }
+    }
+
+    fn render_settings_tab_ocr_ai(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: Palette,
+        should_save: &mut bool,
+    ) {
+        ui.label(
+            RichText::new("Mode Pembacaan Dokumen")
+                .strong()
+                .color(p.ink),
+        );
+        for mode in [
+            OcrMode::OfflineOnly,
+            OcrMode::HybridAiFallback,
+            OcrMode::AiVisionAlways,
+        ] {
+            if ui
+                .radio_value(&mut self.config.ocr_mode, mode, mode.label())
+                .changed()
+            {
+                *should_save = true;
+            }
+        }
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("AI Vision API (Opsional untuk Mode Hibrida / AI)")
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(4.0);
+
+        egui::Grid::new("ai_settings_grid")
+            .num_columns(2)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Provider:");
+                ui.horizontal(|ui| {
+                    let mut provider = self.config.ai_provider;
+                    if ui
+                        .radio_value(
+                            &mut provider,
+                            AiProvider::Gemini,
+                            AiProvider::Gemini.label(),
+                        )
+                        .changed()
+                    {
+                        self.config.apply_provider_defaults(provider);
+                        *should_save = true;
+                    }
+                    if ui
+                        .radio_value(
+                            &mut provider,
+                            AiProvider::OpenAiCompatible,
+                            AiProvider::OpenAiCompatible.label(),
+                        )
+                        .changed()
+                    {
+                        self.config.apply_provider_defaults(provider);
+                        *should_save = true;
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Endpoint URL:");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.config.ai_endpoint)
+                            .desired_width(360.0),
+                    )
+                    .changed()
+                {
+                    *should_save = true;
+                }
+                ui.end_row();
+
+                ui.label("Model:");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut self.config.ai_model).desired_width(240.0))
+                    .changed()
+                {
+                    *should_save = true;
+                }
+                ui.end_row();
+
+                ui.label("API Key:");
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.config.ai_api_key)
+                                .password(!self.show_api_key)
+                                .desired_width(280.0)
+                                .hint_text("Tempel API key di sini"),
+                        )
+                        .changed()
+                    {
+                        *should_save = true;
+                    }
+                    let toggle_lbl = if self.show_api_key {
+                        "Sembunyikan"
+                    } else {
+                        "Lihat"
+                    };
+                    if ui.small_button(toggle_lbl).clicked() {
+                        self.show_api_key = !self.show_api_key;
+                    }
+                });
+                ui.end_row();
+            });
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(RichText::new("Alias Vendor Kustom").strong().color(p.ink));
+        ui.label(
+            RichText::new(
+                "Contoh: jika di struk tertulis 'KOPERASI MAJU', ubah otomatis menjadi 'KoperasiMaju'.",
+            )
+            .size(11.5)
+            .color(p.muted),
+        );
+        ui.add_space(4.0);
+
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_alias_from)
+                    .desired_width(190.0)
+                    .hint_text("Teks di struk"),
+            );
+            ui.label("->");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_alias_to)
+                    .desired_width(170.0)
+                    .hint_text("Nama vendor singkat"),
+            );
+            if ui.button("Tambah").clicked() {
+                let from = self.new_alias_from.trim().to_string();
+                let to = self.new_alias_to.trim().to_string();
+                if !from.is_empty() && !to.is_empty() {
+                    self.config.custom_vendor_aliases.push((from, to));
+                    self.new_alias_from.clear();
+                    self.new_alias_to.clear();
+                    *should_save = true;
+                }
+            }
+        });
+
+        let mut remove_idx = None;
+        for (i, (from, to)) in self.config.custom_vendor_aliases.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{from} -> {to}"));
+                if ui.small_button("Hapus").clicked() {
+                    remove_idx = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove_idx {
+            self.config.custom_vendor_aliases.remove(i);
+            *should_save = true;
+        }
+    }
+
+    fn render_settings_tab_waha_teachers(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: Palette,
+        should_save: &mut bool,
+        trigger_waha_test: &mut bool,
+    ) {
+        ui.label(
+            RichText::new("Konfigurasi Server WAHA (WhatsApp HTTP API)")
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(4.0);
+
+        egui::Grid::new("waha_settings_grid")
+            .num_columns(2)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("URL Server WAHA:");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.config.waha.base_url)
+                            .desired_width(370.0)
+                            .hint_text("http://localhost:3000 atau https://waha.domain.com"),
+                    )
+                    .changed()
+                {
+                    *should_save = true;
+                }
+                ui.end_row();
+
+                ui.label("Nama Sesi:");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.config.waha.session)
+                            .desired_width(200.0)
+                            .hint_text("default"),
+                    )
+                    .changed()
+                {
+                    *should_save = true;
+                }
+                ui.end_row();
+
+                ui.label("API Key WAHA:");
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.config.waha.api_key)
+                                .password(!self.show_waha_api_key)
+                                .desired_width(280.0)
+                                .hint_text("Header X-Api-Key (opsional)"),
+                        )
+                        .changed()
+                    {
+                        *should_save = true;
+                    }
+                    let toggle_lbl = if self.show_waha_api_key {
+                        "Sembunyikan"
+                    } else {
+                        "Lihat"
+                    };
+                    if ui.small_button(toggle_lbl).clicked() {
+                        self.show_waha_api_key = !self.show_waha_api_key;
+                    }
+                });
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        if ui
+            .checkbox(
+                &mut self.config.waha.auto_prompt_after_rename,
+                "Tampilkan pilihan kirim ke Guru otomatis setelah rename resit yuran",
+            )
+            .changed()
+        {
+            *should_save = true;
+        }
+        if ui
+            .checkbox(
+                &mut self.config.waha.humanize_typing,
+                "Simulasi mengetik alami sebelum kirim",
+            )
+            .changed()
+        {
+            *should_save = true;
+        }
+        if ui
+            .checkbox(
+                &mut self.config.waha.send_all_as_document,
+                "Kirim semua file sebagai dokumen (termasuk JPG/PNG)",
+            )
+            .changed()
+        {
+            *should_save = true;
+        }
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let testing = matches!(self.waha_test_state, WahaTestState::Testing);
+            let test_btn =
+                egui::Button::new(RichText::new("Tes Koneksi WAHA").color(p.ink)).fill(p.subtle);
+            if ui.add_enabled(!testing, test_btn).clicked() {
+                *should_save = true;
+                *trigger_waha_test = true;
+            }
+            match &self.waha_test_state {
+                WahaTestState::Idle => {}
+                WahaTestState::Testing => {
+                    ui.label(
+                        RichText::new("Memeriksa koneksi ke server WAHA...")
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                }
+                WahaTestState::Ok(msg) => {
+                    egui::Frame::new()
+                        .fill(p.ready_bg)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(msg).size(12.0).color(p.ready_fg));
+                        });
+                }
+                WahaTestState::Err(err) => {
+                    egui::Frame::new()
+                        .fill(p.err_bg)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(err).size(12.0).color(p.err_fg));
+                        });
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.label(RichText::new("Daftar Guru").strong().color(p.ink));
+        ui.label(
+            RichText::new(
+                "Simpan kontak Guru dan kata kunci nama siswa atau kelas agar Guru penerima otomatis terpilih saat mengirim resit yuran.",
+            )
+            .size(11.5)
+            .color(p.muted),
+        );
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_teacher_name)
+                    .desired_width(140.0)
+                    .hint_text("Nama Guru"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_teacher_phone)
+                    .desired_width(155.0)
+                    .hint_text("No. WA / Chat ID"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_teacher_keywords)
+                    .desired_width(175.0)
+                    .hint_text("Siswa / Kelas (opsional)"),
+            );
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Tambah Guru").strong().color(p.accent_fg))
+                        .fill(p.accent),
+                )
+                .clicked()
+            {
+                let name = self.new_teacher_name.trim().to_string();
+                let phone = self.new_teacher_phone.trim().to_string();
+                let keywords = self.new_teacher_keywords.trim().to_string();
+                if name.is_empty() {
+                    self.new_teacher_error = Some("Nama Guru wajib diisi.".to_string());
+                } else {
+                    match normalize_wa_chat_id(&phone) {
+                        Ok(_) => {
+                            self.config.teachers.push(TeacherContact {
+                                name,
+                                phone,
+                                student_keywords: keywords,
+                            });
+                            self.new_teacher_name.clear();
+                            self.new_teacher_phone.clear();
+                            self.new_teacher_keywords.clear();
+                            self.new_teacher_error = None;
+                            *should_save = true;
+                        }
+                        Err(err) => {
+                            self.new_teacher_error = Some(err);
+                        }
+                    }
+                }
+            }
+        });
+
+        if !self.new_teacher_phone.trim().is_empty() {
+            match normalize_wa_chat_id(&self.new_teacher_phone) {
+                Ok((_, jid)) => {
+                    ui.label(
+                        RichText::new(format!("Chat ID WAHA valid: {jid}"))
+                            .size(11.0)
+                            .color(p.ready_fg),
+                    );
+                }
+                Err(err) => {
+                    ui.label(RichText::new(err).size(11.0).color(p.err_fg));
+                }
+            }
+        } else if let Some(err) = &self.new_teacher_error {
+            ui.label(RichText::new(err).size(11.0).color(p.err_fg));
+        }
+
+        ui.add_space(6.0);
+        if self.config.teachers.is_empty() {
+            egui::Frame::new()
+                .fill(p.subtle)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "Belum ada kontak Guru tersimpan. Tambahkan kontak Guru di atas.",
+                        )
+                        .size(12.0)
+                        .color(p.muted),
+                    );
+                });
+        } else {
+            let mut remove_teacher_idx = None;
+            egui::Frame::new()
+                .fill(p.subtle)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    egui::Grid::new("teachers_list_grid")
+                        .num_columns(4)
+                        .spacing([14.0, 5.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Nama Guru")
+                                    .strong()
+                                    .size(11.5)
+                                    .color(p.muted),
+                            );
+                            ui.label(
+                                RichText::new("No. WA / Chat ID")
+                                    .strong()
+                                    .size(11.5)
+                                    .color(p.muted),
+                            );
+                            ui.label(
+                                RichText::new("Kata Kunci Siswa/Kelas")
+                                    .strong()
+                                    .size(11.5)
+                                    .color(p.muted),
+                            );
+                            ui.label(RichText::new("Aksi").strong().size(11.5).color(p.muted));
+                            ui.end_row();
+
+                            for (idx, teacher) in self.config.teachers.iter().enumerate() {
+                                ui.label(RichText::new(&teacher.name).size(12.0).color(p.ink));
+                                let normalized_hint = normalize_wa_chat_id(&teacher.phone)
+                                    .map(|(_, jid)| jid)
+                                    .unwrap_or_else(|_| teacher.phone.clone());
+                                ui.label(
+                                    RichText::new(&teacher.phone)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.ink),
+                                )
+                                .on_hover_text(normalized_hint);
+                                let kw_disp = if teacher.student_keywords.trim().is_empty() {
+                                    "-"
+                                } else {
+                                    teacher.student_keywords.as_str()
+                                };
+                                ui.label(RichText::new(kw_disp).size(11.5).color(p.muted));
+                                if ui.small_button("Hapus").clicked() {
+                                    remove_teacher_idx = Some(idx);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            if let Some(i) = remove_teacher_idx {
+                self.config.teachers.remove(i);
+                *should_save = true;
+            }
+        }
+
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new(RichText::new("Template Pesan WAHA").strong().color(p.ink))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(
+                            "Variabel: {guru}, {student}, {date}, {amount}, {vendor}, {invoice}, {category}, {filename}",
+                        )
+                        .size(11.0)
+                        .color(p.muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Reset Default").clicked() {
+                            self.config.waha.caption_template =
+                                DEFAULT_WAHA_CAPTION_TEMPLATE.to_string();
+                            *should_save = true;
+                        }
+                    });
+                });
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut self.config.waha.caption_template)
+                            .desired_rows(5)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    *should_save = true;
+                }
+            });
+    }
+
+    fn render_waha_send_modal(&mut self, ctx: &egui::Context, p: Palette) {
+        let mut open = self.waha_modal.open;
+        let mut close_clicked = false;
+        let mut open_waha_settings = false;
+        let mut trigger_send = false;
+        let mut save_manual_teacher_for_entry: Option<(usize, TeacherContact)> = None;
+
+        let waha_configured = !self.config.waha.base_url.trim().is_empty();
+        let teachers_snapshot = self.config.teachers.clone();
+        let caption_tpl = self.config.waha.caption_template.clone();
+        let screen_center = ctx.screen_rect().center();
+        let entries_max_h = (ctx.screen_rect().height() * 0.27).clamp(125.0, 200.0);
+
+        egui::Window::new("Kirim Resit Yuran ke Guru via WAHA")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(screen_center)
+            .default_width(650.0)
+            .show(ctx, |ui| {
+                if !waha_configured {
+                    egui::Frame::new()
+                        .fill(p.review_bg)
+                        .stroke(Stroke::new(1.0_f32, p.review_fg.linear_multiply(0.5)))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "Server WAHA belum diatur. Atur URL server WAHA dan Daftar Guru terlebih dahulu.",
+                                    )
+                                    .size(12.5)
+                                    .color(p.review_fg),
+                                );
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Buka Pengaturan WAHA & Guru")
+                                                .strong()
+                                                .color(p.accent_fg),
+                                        )
+                                        .fill(p.accent),
+                                    )
+                                    .clicked()
+                                {
+                                    open_waha_settings = true;
+                                }
+                            });
+                        });
+                    ui.add_space(8.0);
+                }
+
+                ui.label(
+                    RichText::new("Daftar Resit Siap Dikirim")
+                        .strong()
+                        .size(13.0)
+                        .color(p.ink),
+                );
+                ui.add_space(4.0);
+
+                let sending = self.waha_modal.sending_in_progress;
+                if self.waha_modal.active_entry_idx >= self.waha_modal.entries.len()
+                    && !self.waha_modal.entries.is_empty()
+                {
+                    self.waha_modal.active_entry_idx = 0;
+                }
+
+                egui::ScrollArea::vertical()
+                    .id_salt("waha_entries_scroll")
+                    .max_height(entries_max_h)
+                    .show(ui, |ui| {
+                        for (idx, entry) in self.waha_modal.entries.iter_mut().enumerate() {
+                            let is_active = self.waha_modal.active_entry_idx == idx;
+                            let card_bg = if is_active { p.subtle } else { p.surface };
+                            let card_stroke = if is_active { p.accent } else { p.border };
+
+                            egui::Frame::new()
+                                .fill(card_bg)
+                                .stroke(Stroke::new(1.0_f32, card_stroke))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let can_toggle = !sending
+                                            && !matches!(entry.send_state, WahaItemSendState::Sent(_));
+                                        ui.add_enabled(
+                                            can_toggle,
+                                            egui::Checkbox::without_text(&mut entry.selected),
+                                        );
+                                        if ui
+                                            .selectable_label(
+                                                is_active,
+                                                RichText::new(&entry.filename)
+                                                    .strong()
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(p.ink),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.waha_modal.active_entry_idx = idx;
+                                        }
+
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| match &entry.send_state {
+                                                WahaItemSendState::Pending => {}
+                                                WahaItemSendState::Sending => {
+                                                    ui.label(
+                                                        RichText::new("Mengirim...")
+                                                            .size(11.5)
+                                                            .color(p.done_fg),
+                                                    );
+                                                }
+                                                WahaItemSendState::Sent(info) => {
+                                                    egui::Frame::new()
+                                                        .fill(p.ready_bg)
+                                                        .corner_radius(CornerRadius::same(8))
+                                                        .inner_margin(Margin::symmetric(6, 2))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new("Terkirim")
+                                                                    .strong()
+                                                                    .size(11.0)
+                                                                    .color(p.ready_fg),
+                                                            )
+                                                            .on_hover_text(info);
+                                                        });
+                                                }
+                                                WahaItemSendState::Failed(err) => {
+                                                    egui::Frame::new()
+                                                        .fill(p.err_bg)
+                                                        .corner_radius(CornerRadius::same(8))
+                                                        .inner_margin(Margin::symmetric(6, 2))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new("Gagal")
+                                                                    .strong()
+                                                                    .size(11.0)
+                                                                    .color(p.err_fg),
+                                                            )
+                                                            .on_hover_text(err);
+                                                        });
+                                                }
+                                            },
+                                        );
+                                    });
+
+                                    ui.add_space(4.0);
+                                    let student_disp = if entry.parsed.student_name.trim().is_empty()
+                                    {
+                                        "-"
+                                    } else {
+                                        entry.parsed.student_name.as_str()
+                                    };
+                                    let amount_disp = if entry.parsed.amount.trim().is_empty() {
+                                        "-"
+                                    } else {
+                                        entry.parsed.amount.as_str()
+                                    };
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Siswa: {student_disp}  |  Jumlah: {amount_disp}"
+                                            ))
+                                            .size(11.5)
+                                            .color(p.muted),
+                                        );
+                                    });
+
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new("Guru Penerima:")
+                                                .size(12.0)
+                                                .color(p.muted),
+                                        );
+                                        let selected_text = match entry.teacher_idx {
+                                            Some(t_idx) => teachers_snapshot
+                                                .get(t_idx)
+                                                .map(|t| format!("{} ({})", t.name, t.phone))
+                                                .unwrap_or_else(|| {
+                                                    "Input Nomor Manual...".to_string()
+                                                }),
+                                            None => "Input Nomor Manual...".to_string(),
+                                        };
+
+                                        let mut teacher_changed = false;
+                                        ui.add_enabled_ui(!sending, |ui| {
+                                            egui::ComboBox::from_id_salt(format!(
+                                                "waha_teacher_combo_{}",
+                                                entry.item_id
+                                            ))
+                                            .selected_text(selected_text)
+                                            .width(280.0)
+                                            .show_ui(ui, |ui| {
+                                                for (t_idx, teacher) in
+                                                    teachers_snapshot.iter().enumerate()
+                                                {
+                                                    let lbl = format!(
+                                                        "{} ({})",
+                                                        teacher.name, teacher.phone
+                                                    );
+                                                    if ui
+                                                        .selectable_label(
+                                                            entry.teacher_idx == Some(t_idx),
+                                                            lbl,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        entry.teacher_idx = Some(t_idx);
+                                                        self.waha_modal.active_entry_idx = idx;
+                                                        teacher_changed = true;
+                                                    }
+                                                }
+                                                if ui
+                                                    .selectable_label(
+                                                        entry.teacher_idx.is_none(),
+                                                        "Input Nomor Manual...",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    entry.teacher_idx = None;
+                                                    self.waha_modal.active_entry_idx = idx;
+                                                    teacher_changed = true;
+                                                }
+                                            });
+                                        });
+
+                                        if teacher_changed && !entry.caption_edited {
+                                            let guru_name = match entry.teacher_idx {
+                                                Some(t_idx) => teachers_snapshot
+                                                    .get(t_idx)
+                                                    .map(|t| t.name.as_str())
+                                                    .unwrap_or(""),
+                                                None => entry.manual_name.as_str(),
+                                            };
+                                            entry.caption = render_waha_caption(
+                                                &caption_tpl,
+                                                guru_name,
+                                                &entry.parsed,
+                                                &entry.filename,
+                                            );
+                                        }
+                                    });
+
+                                    if entry.teacher_idx.is_none() {
+                                        ui.add_space(4.0);
+                                        let phone_valid =
+                                            normalize_wa_chat_id(&entry.manual_phone).is_ok();
+                                        let can_save_teacher = !sending
+                                            && !entry.manual_name.trim().is_empty()
+                                            && phone_valid;
+                                        ui.horizontal_wrapped(|ui| {
+                                            let name_resp = ui.add_enabled(
+                                                !sending,
+                                                egui::TextEdit::singleline(&mut entry.manual_name)
+                                                    .desired_width(155.0)
+                                                    .hint_text("Nama Guru (opsional)"),
+                                            );
+                                            if name_resp.changed() && !entry.caption_edited {
+                                                entry.caption = render_waha_caption(
+                                                    &caption_tpl,
+                                                    &entry.manual_name,
+                                                    &entry.parsed,
+                                                    &entry.filename,
+                                                );
+                                            }
+                                            ui.add_enabled(
+                                                !sending,
+                                                egui::TextEdit::singleline(&mut entry.manual_phone)
+                                                    .desired_width(195.0)
+                                                    .hint_text("No. WA / Chat ID (0812... / 6012...)"),
+                                            );
+                                            if ui
+                                                .add_enabled(
+                                                    can_save_teacher,
+                                                    egui::Button::new("Simpan Guru").small(),
+                                                )
+                                                .on_hover_text(
+                                                    "Simpan nama dan nomor ini ke Daftar Guru",
+                                                )
+                                                .clicked()
+                                            {
+                                                save_manual_teacher_for_entry = Some((
+                                                    idx,
+                                                    TeacherContact {
+                                                        name: entry.manual_name.trim().to_string(),
+                                                        phone: entry
+                                                            .manual_phone
+                                                            .trim()
+                                                            .to_string(),
+                                                        student_keywords: entry
+                                                            .parsed
+                                                            .student_name
+                                                            .trim()
+                                                            .to_string(),
+                                                    },
+                                                ));
+                                            }
+                                        });
+                                        if !entry.manual_phone.trim().is_empty() {
+                                            match normalize_wa_chat_id(&entry.manual_phone) {
+                                                Ok((_, jid)) => {
+                                                    ui.label(
+                                                        RichText::new(format!("Tujuan WAHA: {jid}"))
+                                                            .size(11.0)
+                                                            .color(p.ready_fg),
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    ui.label(
+                                                        RichText::new(err)
+                                                            .size(11.0)
+                                                            .color(p.err_fg),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                            ui.add_space(6.0);
+                        }
+                    });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                if let Some(active) = self
+                    .waha_modal
+                    .entries
+                    .get_mut(self.waha_modal.active_entry_idx)
+                {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Preview Pesan WhatsApp: {}", active.filename))
+                                .strong()
+                                .size(12.5)
+                                .color(p.ink),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(!sending, egui::Button::new("Reset Pesan").small())
+                                .clicked()
+                            {
+                                let guru_name = match active.teacher_idx {
+                                    Some(t_idx) => teachers_snapshot
+                                        .get(t_idx)
+                                        .map(|t| t.name.as_str())
+                                        .unwrap_or(""),
+                                    None => active.manual_name.as_str(),
+                                };
+                                active.caption = render_waha_caption(
+                                    &caption_tpl,
+                                    guru_name,
+                                    &active.parsed,
+                                    &active.filename,
+                                );
+                                active.caption_edited = false;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let edit_resp = ui.add_enabled(
+                        !sending,
+                        egui::TextEdit::multiline(&mut active.caption)
+                            .desired_rows(6)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if edit_resp.changed() {
+                        active.caption_edited = true;
+                    }
+                }
+
+                if self.waha_modal.sending_in_progress {
+                    ui.add_space(8.0);
+                    let frac = if self.waha_modal.sending_total == 0 {
+                        0.0
+                    } else {
+                        (self.waha_modal.sending_done as f32
+                            / self.waha_modal.sending_total as f32)
+                            .clamp(0.0, 1.0)
+                    };
+                    ui.label(
+                        RichText::new(&self.waha_modal.sending_label)
+                            .size(12.0)
+                            .color(p.ink),
+                    );
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .fill(p.accent)
+                            .desired_height(6.0),
+                    );
+                } else if let Some((is_ok, msg)) = &self.waha_modal.summary_msg {
+                    ui.add_space(8.0);
+                    let (fg, bg) = if *is_ok {
+                        (p.ready_fg, p.ready_bg)
+                    } else {
+                        (p.err_fg, p.err_bg)
+                    };
+                    egui::Frame::new()
+                        .fill(bg)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(msg).size(12.0).color(fg));
+                        });
+                }
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                let selected_count = self
+                    .waha_modal
+                    .entries
+                    .iter()
+                    .filter(|e| e.selected)
+                    .count();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let send_label = format!("Kirim via WAHA ({selected_count} Resit)");
+                    let send_btn =
+                        egui::Button::new(RichText::new(send_label).strong().color(p.accent_fg))
+                            .fill(p.accent)
+                            .min_size(Vec2::new(175.0, 30.0));
+                    if ui
+                        .add_enabled(waha_configured && !sending && selected_count > 0, send_btn)
+                        .clicked()
+                    {
+                        trigger_send = true;
+                    }
+
+                    let close_label = if selected_count == 0
+                        && self
+                            .waha_modal
+                            .entries
+                            .iter()
+                            .any(|e| matches!(e.send_state, WahaItemSendState::Sent(_)))
+                    {
+                        "Selesai"
+                    } else {
+                        "Nanti Saja"
+                    };
+                    if ui
+                        .add_enabled(
+                            !sending,
+                            egui::Button::new(RichText::new(close_label).color(p.ink))
+                                .min_size(Vec2::new(100.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        if let Some((entry_idx, contact)) = save_manual_teacher_for_entry {
+            let new_t_idx = self.config.teachers.len();
+            let guru_name = contact.name.clone();
+            self.config.teachers.push(contact);
+            self.save_config();
+            if let Some(entry) = self.waha_modal.entries.get_mut(entry_idx) {
+                entry.teacher_idx = Some(new_t_idx);
+                if !entry.caption_edited {
+                    entry.caption = render_waha_caption(
+                        &self.config.waha.caption_template,
+                        &guru_name,
+                        &entry.parsed,
+                        &entry.filename,
+                    );
+                }
+            }
+        }
+        if !self.waha_modal.sending_in_progress {
+            self.waha_modal.open = open && !close_clicked;
+        }
+        if open_waha_settings {
+            self.settings_tab = SettingsTab::WahaAndTeachers;
+            self.settings_open = true;
+        }
+        if trigger_send {
+            self.start_waha_send_batch(ctx);
+        }
     }
 }
 
 impl eframe::App for ResitRapihApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.render_ui(ctx);
-        if self.watch_enabled || self.scan_progress.is_some() {
+        if self.watch_enabled
+            || self.scan_progress.is_some()
+            || self.waha_modal.sending_in_progress
+            || matches!(self.waha_test_state, WahaTestState::Testing)
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }

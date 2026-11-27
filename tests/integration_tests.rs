@@ -1,23 +1,32 @@
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use chrono::NaiveDate;
 use eframe::egui;
 use image::codecs::jpeg::JpegEncoder;
 use image::{Rgb, RgbImage};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, Stream};
-use resit_rapih::config::{AppConfig, ThemeMode};
+use resit_rapih::config::{AppConfig, TeacherContact, ThemeMode, WahaConfig};
 use resit_rapih::extractor::ocr_ai::parse_ai_json_response;
 use resit_rapih::extractor::ocr_offline::{reconstruct_physical_rows, OcrWordBox};
 use resit_rapih::extractor::pdf::extract_pdf;
-use resit_rapih::parser::{parse_receipt_text, ParsedReceipt};
+use resit_rapih::parser::{match_teacher_index, parse_receipt_text, ParsedReceipt};
 use resit_rapih::renamer::{
     execute_renames, guard_windows_stem, is_already_matching, render_target_filename,
     resolve_batch_collisions, undo_last_batch,
 };
-use resit_rapih::ui::ResitRapihApp;
+use resit_rapih::ui::{ResitRapihApp, SettingsTab, WahaTestState};
+use resit_rapih::waha::{
+    normalize_wa_chat_id, redact_secret, render_waha_caption, send_receipt_via_waha,
+    send_receipt_via_waha_with_typing_delay, test_waha_connection,
+};
 use resit_rapih::watcher::{is_supported_receipt_file, FolderWatcher, RecentRenames};
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 use tempfile::tempdir;
 
@@ -460,6 +469,8 @@ fn headless_egui_renders_light_dark_empty_loaded_inspector_and_settings() {
                 currency: "Rp".to_string(),
                 invoice: "STR-100".to_string(),
                 category: "Belanja".to_string(),
+                is_student_fee: false,
+                student_name: String::new(),
             },
             "PT INDOMARCO PRISMATAMA\nTOTAL BAYAR Rp 125.000".to_string(),
         );
@@ -468,10 +479,476 @@ fn headless_egui_renders_light_dark_empty_loaded_inspector_and_settings() {
             app.render_ui(ctx);
         });
 
-        // 3. Settings modal open
+        // 3. Settings modal Tab 1 (OCR & AI Vision)
         app.settings_open = true;
+        app.settings_tab = SettingsTab::OcrAndAi;
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            app.render_ui(ctx);
+        });
+
+        // 4. Settings modal Tab 2 (WAHA & Daftar Guru)
+        app.config.waha.base_url = "http://localhost:3000".to_string();
+        app.config.teachers.push(TeacherContact {
+            name: "Ustaz Mahmud".to_string(),
+            phone: "60123456789".to_string(),
+            student_keywords: "Ahmad Fauzi, Kelas 4A".to_string(),
+        });
+        app.waha_test_state =
+            WahaTestState::Ok("Terhubung: Sesi 'default' aktif (WORKING)".to_string());
+        app.settings_tab = SettingsTab::WahaAndTeachers;
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            app.render_ui(ctx);
+        });
+
+        // 5. Post-rename Kirim Resit Yuran ke Guru modal (configured & unconfigured)
+        app.settings_open = false;
+        app.push_test_item(
+            PathBuf::from("/tmp/2026-11-27_MadrasahAlHikmah_RM150.pdf"),
+            ParsedReceipt {
+                date: "2026-11-27".to_string(),
+                date_from_file_mtime: false,
+                vendor: "MadrasahAlHikmah".to_string(),
+                amount: "RM150".to_string(),
+                currency: "RM".to_string(),
+                invoice: "YR-2026-088".to_string(),
+                category: "Yuran Siswa".to_string(),
+                is_student_fee: true,
+                student_name: "Ahmad Fauzi".to_string(),
+            },
+            "RESIT YURAN PENGAJIAN\nMadrasah Al-Hikmah\nNama Murid: Ahmad Fauzi\nJumlah: RM 150.00"
+                .to_string(),
+        );
+        let fee_id = app.items[1].id;
+        app.open_waha_send_modal_for_items(&[fee_id]);
+        assert!(app.waha_modal.open);
+        assert_eq!(app.waha_modal.entries.len(), 1);
+        assert_eq!(app.waha_modal.entries[0].teacher_idx, Some(0));
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            app.render_ui(ctx);
+        });
+
+        // Also test unconfigured WAHA warning branch inside send modal
+        app.config.waha.base_url.clear();
         let _ = ctx.run(raw_input, |ctx| {
             app.render_ui(ctx);
         });
     }
+}
+
+#[test]
+fn waha_phone_normalization_and_secret_redaction() {
+    // Indonesian local 08...
+    assert_eq!(
+        normalize_wa_chat_id("0812-3456-7890").unwrap(),
+        (
+            "6281234567890".to_string(),
+            "6281234567890@c.us".to_string()
+        )
+    );
+    // Malaysian local 01... (9..=11 digits)
+    assert_eq!(
+        normalize_wa_chat_id("012-345 6789").unwrap(),
+        ("60123456789".to_string(), "60123456789@c.us".to_string())
+    );
+    // Turkish local 05... (11 digits)
+    assert_eq!(
+        normalize_wa_chat_id("0532 123 45 67").unwrap(),
+        ("905321234567".to_string(), "905321234567@c.us".to_string())
+    );
+    // International +62 and 0060
+    assert_eq!(
+        normalize_wa_chat_id("+62 813-9900-1122").unwrap(),
+        (
+            "6281399001122".to_string(),
+            "6281399001122@c.us".to_string()
+        )
+    );
+    assert_eq!(
+        normalize_wa_chat_id("0060198877665").unwrap(),
+        ("60198877665".to_string(), "60198877665@c.us".to_string())
+    );
+    // Group and explicit JIDs
+    assert_eq!(
+        normalize_wa_chat_id("120363041234567890@g.us").unwrap(),
+        (
+            "120363041234567890".to_string(),
+            "120363041234567890@g.us".to_string()
+        )
+    );
+    assert_eq!(
+        normalize_wa_chat_id("user_12-3@lid").unwrap(),
+        ("user_12-3".to_string(), "user_12-3@lid".to_string())
+    );
+    // Reject invalid
+    assert!(normalize_wa_chat_id("1234").is_err());
+    assert!(normalize_wa_chat_id("bad@domain.com").is_err());
+
+    // Secret redaction
+    let leaked = "HTTP 401 error for key super_secret_key_991 in header super_secret_key_991";
+    let redacted = redact_secret(leaked, "super_secret_key_991");
+    assert!(!redacted.contains("super_secret_key_991"));
+    assert_eq!(
+        redacted,
+        "HTTP 401 error for key <REDACTED> in header <REDACTED>"
+    );
+}
+
+#[test]
+fn parse_student_fee_receipts_indonesian_malay_turkish_and_teacher_matching() {
+    // 1. Indonesian SPP receipt
+    let id_spp = r#"
+        SDIT AL-AZHAR JAKARTA
+        KWITANSI PEMBAYARAN SPP
+        Tanggal: 27/11/2026
+        No. Resit: SPP-2026-1102
+        Nama Siswa: Budi Santoso
+        Kelas: 4A
+        Total Bayar: Rp 750.000
+    "#;
+    let p_id = parse_receipt_text(id_spp, &[], None);
+    assert!(p_id.is_student_fee);
+    assert_eq!(p_id.category, "Yuran Siswa");
+    assert_eq!(p_id.student_name, "Budi Santoso");
+    assert_eq!(p_id.amount, "Rp750000");
+    assert_eq!(p_id.date, "2026-11-27");
+
+    // 2. Malaysian Yuran Pengajian receipt
+    let my_yuran = r#"
+        RESIT YURAN PENGAJIAN
+        Madrasah Al-Hikmah
+        Tarikh: 27 Nov 2026
+        No. Resit: MAH-2026-088
+        Nama Murid: Ahmad Fauzi
+        Jumlah Bayar: RM 150.00
+    "#;
+    let p_my = parse_receipt_text(my_yuran, &[], None);
+    assert!(p_my.is_student_fee);
+    assert_eq!(p_my.category, "Yuran Siswa");
+    assert_eq!(p_my.student_name, "Ahmad Fauzi");
+    assert_eq!(p_my.vendor, "MadrasahAlHikmah");
+    assert_eq!(p_my.amount, "RM150");
+
+    // 3. Turkish Talebe Aidat Makbuzu
+    let tr_talebe = r#"
+        TALEBE AİDAT MAKBUZU
+        Fatih Kuran Kursu
+        Tarih: 15 Kasım 2026
+        Talebe Adı: Mehmet Yılmaz
+        Toplam Tutar: 1.250,00 TL
+    "#;
+    let p_tr = parse_receipt_text(tr_talebe, &[], None);
+    assert!(p_tr.is_student_fee);
+    assert_eq!(p_tr.category, "Yuran Siswa");
+    assert_eq!(p_tr.student_name, "Mehmet Yılmaz");
+    assert_eq!(p_tr.amount, "TL1250");
+    assert_eq!(p_tr.date, "2026-11-15");
+
+    // 4. {student} token in renamer
+    let rendered = render_target_filename(
+        "{date}_{category}_{student}_{amount}",
+        &p_my,
+        Path::new("scan_01.pdf"),
+    );
+    assert_eq!(rendered, "2026-11-27_Yuran_Siswa_AhmadFauzi_RM150.pdf");
+
+    let no_student = ParsedReceipt {
+        date: "2026-11-27".to_string(),
+        vendor: "Indomaret".to_string(),
+        amount: "Rp50000".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        render_target_filename(
+            "{date}_{vendor}_{student}_{amount}",
+            &no_student,
+            Path::new("a.jpg")
+        ),
+        "2026-11-27_Indomaret_Rp50000.jpg"
+    );
+
+    // 5. Smart teacher auto-matching
+    let teachers = vec![
+        TeacherContact {
+            name: "Ustaz Mahmud".to_string(),
+            phone: "60123456789".to_string(),
+            student_keywords: "Ahmad Fauzi, Kelas 5B".to_string(),
+        },
+        TeacherContact {
+            name: "Ustazah Fatimah".to_string(),
+            phone: "081234567890".to_string(),
+            student_keywords: "Budi Santoso, Kelas 4A".to_string(),
+        },
+    ];
+    assert_eq!(match_teacher_index(&teachers, &p_my, my_yuran), Some(0));
+    assert_eq!(match_teacher_index(&teachers, &p_id, id_spp), Some(1));
+
+    // Single teacher defaults to index 0
+    assert_eq!(
+        match_teacher_index(&teachers[..1], &p_tr, tr_talebe),
+        Some(0)
+    );
+
+    // Caption rendering
+    let caption = render_waha_caption(
+        "",
+        "Ustaz Mahmud",
+        &p_my,
+        "2026-11-27_MadrasahAlHikmah_RM150.pdf",
+    );
+    assert!(caption.contains("Assalamualaikum Ustaz Mahmud,"));
+    assert!(caption.contains("Nama Siswa: Ahmad Fauzi"));
+    assert!(caption.contains("Jumlah: RM150"));
+    assert!(caption.contains("File: 2026-11-27_MadrasahAlHikmah_RM150.pdf"));
+}
+
+#[derive(Debug, Clone)]
+struct RecordedRequest {
+    method: String,
+    path: String,
+    api_key_header: Option<String>,
+    body: String,
+}
+
+fn spawn_mock_waha_server(
+    expected_requests: usize,
+) -> (
+    String,
+    Arc<Mutex<Vec<RecordedRequest>>>,
+    thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_clone = Arc::clone(&recorded);
+
+    let handle = thread::spawn(move || {
+        for _ in 0..expected_requests {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_length = 0usize;
+
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let headers_str = String::from_utf8_lossy(&buf[..pos]);
+                        for line in headers_str.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(h_end) = header_end {
+                    if buf.len() >= h_end + content_length {
+                        break;
+                    }
+                }
+            }
+
+            let h_end = header_end.unwrap_or(buf.len());
+            let head_str = String::from_utf8_lossy(&buf[..h_end]);
+            let mut head_lines = head_str.lines();
+            let req_line = head_lines.next().unwrap_or("");
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts.next().unwrap_or("").to_string();
+            let mut api_key_header = None;
+            for line in head_lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("x-api-key") {
+                        api_key_header = Some(v.trim().to_string());
+                    }
+                }
+            }
+            let body = String::from_utf8_lossy(&buf[h_end..]).to_string();
+
+            let (status_line, resp_body) = if path.starts_with("/api/sessions/fail401") {
+                (
+                    "HTTP/1.1 401 Unauthorized",
+                    r#"{"error":"Invalid key secret_waha_tok_777"}"#,
+                )
+            } else if path.starts_with("/api/sessions/") {
+                (
+                    "HTTP/1.1 200 OK",
+                    r#"{"name":"default","status":"WORKING","me":{"id":"628111222333@c.us","pushName":"Ustaz Bendahara"}}"#,
+                )
+            } else {
+                ("HTTP/1.1 201 Created", r#"{"id":"wamid.mock.12345"}"#)
+            };
+
+            recorded_clone.lock().unwrap().push(RecordedRequest {
+                method,
+                path,
+                api_key_header,
+                body,
+            });
+
+            let response = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    (format!("http://{addr}"), recorded, handle)
+}
+
+#[test]
+fn waha_mock_server_connection_and_receipt_sending_end_to_end() {
+    // 1. Session check + 401 redaction + PDF sendFile (with typing) + JPG sendImage
+    // Expected requests:
+    // 1) GET /api/sessions/default
+    // 2) GET /api/sessions/fail401
+    // 3) POST /api/startTyping
+    // 4) POST /api/stopTyping
+    // 5) POST /api/sendFile (PDF)
+    // 6) POST /api/sendImage (JPG)
+    let (base_url, recorded, handle) = spawn_mock_waha_server(6);
+
+    let cfg = WahaConfig {
+        base_url: base_url.clone(),
+        api_key: "secret_waha_tok_777".to_string(),
+        session: "default".to_string(),
+        send_all_as_document: false,
+        humanize_typing: true,
+        auto_prompt_after_rename: true,
+        ..Default::default()
+    };
+
+    // Test 1: Healthy session check
+    let status_msg = test_waha_connection(&cfg).unwrap();
+    assert!(status_msg.contains("WORKING"));
+    assert!(status_msg.contains("Ustaz Bendahara"));
+
+    // Test 2: 401 error redacts API key
+    let mut bad_cfg = cfg.clone();
+    bad_cfg.session = "fail401".to_string();
+    let err_msg = test_waha_connection(&bad_cfg).unwrap_err();
+    assert!(err_msg.contains("401"));
+    assert!(!err_msg.contains("secret_waha_tok_777"));
+    assert!(err_msg.contains("<REDACTED>"));
+
+    // Test 3: Send PDF -> /api/sendFile with humanized typing (zero delay for fast test)
+    let dir = tempdir().unwrap();
+    let pdf_path = dir.path().join("2026-11-27_MadrasahAlHikmah_RM150.pdf");
+    let pdf_bytes = b"%PDF-1.4\n%mock receipt bytes\n";
+    fs::write(&pdf_path, pdf_bytes).unwrap();
+
+    let send_pdf_res = send_receipt_via_waha_with_typing_delay(
+        &cfg,
+        "012-345 6789",
+        &pdf_path,
+        "Assalamualaikum Ustaz Mahmud,\nResit yuran Ahmad Fauzi.",
+        Duration::ZERO,
+    )
+    .unwrap();
+    assert!(send_pdf_res.contains("60123456789@c.us"));
+
+    // Test 4: Send JPG -> /api/sendImage (typing disabled)
+    let jpg_path = dir.path().join("2026-11-27_SDITAlAzhar_Rp750000.jpg");
+    let jpg_bytes = b"\xff\xd8\xff\xe0mock-jpeg-data";
+    fs::write(&jpg_path, jpg_bytes).unwrap();
+
+    let mut img_cfg = cfg.clone();
+    img_cfg.humanize_typing = false;
+    let send_jpg_res = send_receipt_via_waha(
+        &img_cfg,
+        "0812-3456-7890",
+        &jpg_path,
+        "Konfirmasi SPP Budi Santoso",
+    )
+    .unwrap();
+    assert!(send_jpg_res.contains("6281234567890@c.us"));
+
+    handle.join().unwrap();
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 6);
+
+    // Verify GET session
+    assert_eq!(reqs[0].method, "GET");
+    assert_eq!(reqs[0].path, "/api/sessions/default");
+    assert_eq!(
+        reqs[0].api_key_header.as_deref(),
+        Some("secret_waha_tok_777")
+    );
+
+    // Verify typing sequence
+    assert_eq!(reqs[2].method, "POST");
+    assert_eq!(reqs[2].path, "/api/startTyping");
+    assert_eq!(reqs[3].method, "POST");
+    assert_eq!(reqs[3].path, "/api/stopTyping");
+
+    // Verify PDF sendFile payload
+    assert_eq!(reqs[4].method, "POST");
+    assert_eq!(reqs[4].path, "/api/sendFile");
+    assert_eq!(
+        reqs[4].api_key_header.as_deref(),
+        Some("secret_waha_tok_777")
+    );
+    let pdf_json: serde_json::Value = serde_json::from_str(&reqs[4].body).unwrap();
+    assert_eq!(pdf_json["session"], "default");
+    assert_eq!(pdf_json["chatId"], "60123456789@c.us");
+    assert_eq!(pdf_json["file"]["mimetype"], "application/pdf");
+    assert_eq!(
+        pdf_json["file"]["filename"],
+        "2026-11-27_MadrasahAlHikmah_RM150.pdf"
+    );
+    assert_eq!(pdf_json["file"]["data"], BASE64_STANDARD.encode(pdf_bytes));
+    assert!(pdf_json["caption"]
+        .as_str()
+        .unwrap()
+        .contains("Ahmad Fauzi"));
+
+    // Verify JPG sendImage payload
+    assert_eq!(reqs[5].method, "POST");
+    assert_eq!(reqs[5].path, "/api/sendImage");
+    let jpg_json: serde_json::Value = serde_json::from_str(&reqs[5].body).unwrap();
+    assert_eq!(jpg_json["session"], "default");
+    assert_eq!(jpg_json["chatId"], "6281234567890@c.us");
+    assert_eq!(jpg_json["file"]["mimetype"], "image/jpeg");
+    assert_eq!(
+        jpg_json["file"]["filename"],
+        "2026-11-27_SDITAlAzhar_Rp750000.jpg"
+    );
+    assert_eq!(jpg_json["file"]["data"], BASE64_STANDARD.encode(jpg_bytes));
+    assert_eq!(jpg_json["caption"], "Konfirmasi SPP Budi Santoso");
+}
+
+#[test]
+fn legacy_config_json_deserializes_with_waha_defaults() {
+    let dir = tempdir().unwrap();
+    let cfg_path = dir.path().join("legacy_config.json");
+    fs::write(
+        &cfg_path,
+        r#"{
+            "template": "{date}_{vendor}_{amount}",
+            "theme": "Dark",
+            "ocr_mode": "OfflineOnly"
+        }"#,
+    )
+    .unwrap();
+    let loaded = AppConfig::load_from(&cfg_path);
+    assert_eq!(loaded.theme, ThemeMode::Dark);
+    assert_eq!(loaded.waha.session, "default");
+    assert!(loaded.waha.humanize_typing);
+    assert!(loaded.waha.auto_prompt_after_rename);
+    assert!(loaded.teachers.is_empty());
 }

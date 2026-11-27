@@ -7,6 +7,8 @@ pub const DEFAULT_GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
 pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
+pub const DEFAULT_WAHA_SESSION: &str = "default";
+pub const DEFAULT_WAHA_CAPTION_TEMPLATE: &str = "Assalamualaikum {guru},\nBerikut konfirmasi resit yuran siswa:\nNama Siswa: {student}\nTanggal: {date}\nJumlah: {amount}\nNo. Resit: {invoice}\nFile: {filename}\nTerima kasih.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeMode {
@@ -67,6 +69,40 @@ impl AiProvider {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct WahaConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub session: String,
+    pub send_all_as_document: bool,
+    pub humanize_typing: bool,
+    pub auto_prompt_after_rename: bool,
+    pub caption_template: String,
+}
+
+impl Default for WahaConfig {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            api_key: String::new(),
+            session: DEFAULT_WAHA_SESSION.to_string(),
+            send_all_as_document: false,
+            humanize_typing: true,
+            auto_prompt_after_rename: true,
+            caption_template: DEFAULT_WAHA_CAPTION_TEMPLATE.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TeacherContact {
+    pub name: String,
+    pub phone: String,
+    pub student_keywords: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub template: String,
     pub theme: ThemeMode,
@@ -78,6 +114,8 @@ pub struct AppConfig {
     pub auto_rename_on_watch: bool,
     pub custom_vendor_aliases: Vec<(String, String)>,
     pub last_folder: Option<PathBuf>,
+    pub waha: WahaConfig,
+    pub teachers: Vec<TeacherContact>,
 }
 
 impl Default for AppConfig {
@@ -93,6 +131,8 @@ impl Default for AppConfig {
             auto_rename_on_watch: false,
             custom_vendor_aliases: Vec::new(),
             last_folder: None,
+            waha: WahaConfig::default(),
+            teachers: Vec::new(),
         }
     }
 }

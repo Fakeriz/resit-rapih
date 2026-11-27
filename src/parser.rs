@@ -1,9 +1,11 @@
+use crate::config::TeacherContact;
 use chrono::NaiveDate;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ParsedReceipt {
     pub date: String,
     pub date_from_file_mtime: bool,
@@ -12,6 +14,8 @@ pub struct ParsedReceipt {
     pub currency: String,
     pub invoice: String,
     pub category: String,
+    pub is_student_fee: bool,
+    pub student_name: String,
 }
 
 struct VendorAlias {
@@ -320,7 +324,13 @@ pub fn parse_receipt_text(
     let vendor = extract_vendor(&lines, text, custom_aliases);
     let (amount, currency) = extract_total_amount(&lines, text);
     let invoice = extract_invoice(&lines);
-    let category = classify_category(&vendor, text);
+    let is_student_fee = detect_student_fee(&vendor, text);
+    let student_name = extract_student_name(&lines, is_student_fee);
+    let category = if is_student_fee {
+        "Yuran Siswa".to_string()
+    } else {
+        classify_category(&vendor, text)
+    };
 
     ParsedReceipt {
         date,
@@ -330,6 +340,8 @@ pub fn parse_receipt_text(
         currency,
         invoice,
         category,
+        is_student_fee,
+        student_name,
     }
 }
 
@@ -577,17 +589,40 @@ fn extract_vendor(
         "SALES RECEIPT",
         "RESIT",
         "RESIT RASMI",
+        "RESIT YURAN",
+        "RESIT YURAN PENGAJIAN",
+        "RESIT YURAN SISWA",
+        "RESIT YURAN MURID",
+        "RESIT YURAN BULANAN",
+        "RESIT YURAN SEKOLAH",
+        "RESIT YURAN MADRASAH",
+        "RESIT YURAN TAHFIZ",
+        "RESIT YURAN ASRAMA",
         "STRUK",
         "STRUK PEMBAYARAN",
         "STRUK BELANJA",
         "NOTA",
         "NOTA PEMBAYARAN",
+        "KWITANSI",
+        "KUITANSI",
+        "KWITANSI PEMBAYARAN",
+        "KWITANSI PEMBAYARAN SPP",
+        "KWITANSI SPP",
         "FAKTUR",
         "FAKTUR PAJAK",
         "TAGIHAN",
+        "TAGIHAN SPP",
         "BUKTI PEMBAYARAN",
+        "BUKTI PEMBAYARAN SPP",
         "BUKTI TRANSAKSI",
         "MAKBUZ",
+        "TAHSILAT MAKBUZU",
+        "AIDAT MAKBUZU",
+        "TALEBE AIDAT MAKBUZU",
+        "OGRENCI AIDAT MAKBUZU",
+        "TUITION FEE RECEIPT",
+        "SCHOOL FEE RECEIPT",
+        "STUDENT FEE RECEIPT",
         "E-ARSIV FATURA",
         "E-FATURA",
         "FATURA",
@@ -628,6 +663,17 @@ fn extract_vendor(
         "CUSTOMER",
         "ALAMAT",
         "ADDRESS",
+        "NAMA SISWA",
+        "NAMA MURID",
+        "NAMA PELAJAR",
+        "NAMA SANTRI",
+        "NAMA ANAK",
+        "STUDENT NAME",
+        "TALEBE ADI",
+        "OGRENCI ADI",
+        "DITERIMA DARI",
+        "TERIMA DARI",
+        "RECEIVED FROM",
     ];
 
     for line in lines.iter().take(12) {
@@ -703,6 +749,39 @@ pub fn format_vendor_slug(raw: &str) -> String {
                 for rest in chars {
                     out.push(rest.to_ascii_lowercase());
                 }
+            }
+        }
+        if out.len() >= 28 {
+            break;
+        }
+    }
+
+    if out.len() > 28 {
+        out.truncate(28);
+    }
+    out
+}
+
+pub fn format_person_slug(raw: &str) -> String {
+    let folded = fold_turkish_and_accents(raw);
+    let cleaned = folded
+        .replace(['(', ')', '[', ']', '{', '}', ',', ';', ':', '.'], " ")
+        .replace('&', " ");
+
+    let mut out = String::new();
+    for token in cleaned.split_whitespace() {
+        let alnum: String = token
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if alnum.is_empty() {
+            continue;
+        }
+        let mut chars = alnum.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            for rest in chars {
+                out.push(rest.to_ascii_lowercase());
             }
         }
         if out.len() >= 28 {
@@ -1134,7 +1213,282 @@ fn extract_invoice(lines: &[String]) -> String {
     String::new()
 }
 
+pub fn detect_student_fee(vendor: &str, text: &str) -> bool {
+    let combined = format!(
+        "{} {}",
+        fold_turkish_and_accents(vendor),
+        fold_turkish_and_accents(text)
+    )
+    .to_ascii_lowercase();
+    let combined_upper = combined.to_ascii_uppercase();
+
+    const DIRECT_INDICATORS: &[&str] = &[
+        "yuran",
+        "pembayaran spp",
+        "tagihan spp",
+        "iuran spp",
+        "uang sekolah",
+        "uang pangkal",
+        "syahriah",
+        "infaq pendidikan",
+        "wali murid",
+        "talebe aidat",
+        "talebe ucreti",
+        "ogrenci aidat",
+        "ogrenci ucreti",
+        "tuition fee",
+        "school fee",
+        "student fee",
+    ];
+
+    if DIRECT_INDICATORS.iter().any(|kw| combined.contains(kw)) {
+        return true;
+    }
+
+    let has_spp_or_talebe = contains_whole_word(&combined_upper, "SPP")
+        || contains_whole_word(&combined_upper, "TALEBE");
+    if has_spp_or_talebe {
+        const CONTEXT_WORDS: &[&str] = &[
+            "makbuz",
+            "resit",
+            "kwitansi",
+            "kuitansi",
+            "bukti pembayaran",
+            "bukti bayar",
+            "tahsilat",
+            "bulan",
+            "pembayaran",
+            "tagihan",
+            "receipt",
+            "invoice",
+            "total",
+            "jumlah",
+            "aidat",
+            "ucret",
+        ];
+        if CONTEXT_WORDS.iter().any(|ctx| combined.contains(ctx)) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn clean_student_name_value(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_start_matches([':', '-', ' '])
+        .trim()
+        .to_string();
+
+    // Strip inline trailing metadata separated by pipe or secondary field labels
+    if let Some(pos) = s.find('|') {
+        s.truncate(pos);
+    }
+    let lower_folded = fold_turkish_and_accents(&s).to_ascii_lowercase();
+    for stop in [
+        " kelas:",
+        " kelas :",
+        " class:",
+        " class :",
+        " tingkatan:",
+        " nis:",
+        " nisn:",
+        " no.",
+        " tanggal:",
+        " tarikh:",
+        " tarih:",
+        " jumlah:",
+        " total:",
+    ] {
+        if let Some(pos) = lower_folded.find(stop) {
+            if pos > 0 {
+                // Map char count safely via folded index (ASCII-safe boundary)
+                let cut_chars = lower_folded[..pos].chars().count();
+                s = s.chars().take(cut_chars).collect();
+                break;
+            }
+        }
+    }
+
+    let collapsed = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches([':', '-', '.', ',', ' '])
+        .to_string();
+
+    let alpha_count = collapsed.chars().filter(|c| c.is_alphabetic()).count();
+    let digit_count = collapsed.chars().filter(|c| c.is_ascii_digit()).count();
+    if alpha_count < 2 || digit_count > alpha_count {
+        return String::new();
+    }
+
+    collapsed.chars().take(60).collect()
+}
+
+fn split_label_and_value(line: &str) -> Option<(&str, &str)> {
+    if let Some(idx) = line.find(':') {
+        return Some((&line[..idx], &line[idx + 1..]));
+    }
+    if let Some(idx) = line.find(" - ") {
+        return Some((&line[..idx], &line[idx + 3..]));
+    }
+    None
+}
+
+pub fn extract_student_name(lines: &[String], is_student_fee: bool) -> String {
+    const EXPLICIT_LABELS: &[&str] = &[
+        "nama siswa",
+        "nama murid",
+        "nama pelajar",
+        "nama santri",
+        "nama anak",
+        "student name",
+        "student",
+        "talebe adi",
+        "talebe adi soyadi",
+        "talebe",
+        "ogrenci adi",
+        "ogrenci adi soyadi",
+        "ogrenci",
+        "murid",
+        "siswa",
+        "pelajar",
+        "santri",
+    ];
+
+    const FALLBACK_LABELS: &[&str] = &[
+        "diterima dari",
+        "terima dari",
+        "telah terima dari",
+        "received from",
+        "nama",
+    ];
+
+    for (idx, line) in lines.iter().enumerate() {
+        if let Some((label_raw, val_raw)) = split_label_and_value(line) {
+            let label = fold_turkish_and_accents(label_raw)
+                .trim()
+                .trim_matches(['.', '-', ' '])
+                .to_ascii_lowercase();
+            let normalized_label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+
+            if EXPLICIT_LABELS.contains(&normalized_label.as_str()) {
+                let cleaned = clean_student_name_value(val_raw);
+                if !cleaned.is_empty() {
+                    return cleaned;
+                }
+                if idx + 1 < lines.len() && !lines[idx + 1].contains(':') {
+                    let next_cleaned = clean_student_name_value(&lines[idx + 1]);
+                    if !next_cleaned.is_empty() {
+                        return next_cleaned;
+                    }
+                }
+            }
+        }
+    }
+
+    if is_student_fee {
+        for (idx, line) in lines.iter().enumerate() {
+            if let Some((label_raw, val_raw)) = split_label_and_value(line) {
+                let label = fold_turkish_and_accents(label_raw)
+                    .trim()
+                    .trim_matches(['.', '-', ' '])
+                    .to_ascii_lowercase();
+                let normalized_label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+
+                if FALLBACK_LABELS.contains(&normalized_label.as_str()) {
+                    let cleaned = clean_student_name_value(val_raw);
+                    if !cleaned.is_empty() {
+                        return cleaned;
+                    }
+                    if idx + 1 < lines.len() && !lines[idx + 1].contains(':') {
+                        let next_cleaned = clean_student_name_value(&lines[idx + 1]);
+                        if !next_cleaned.is_empty() {
+                            return next_cleaned;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    String::new()
+}
+
+pub fn match_teacher_index(
+    teachers: &[TeacherContact],
+    parsed: &ParsedReceipt,
+    raw_text: &str,
+) -> Option<usize> {
+    if teachers.is_empty() {
+        return None;
+    }
+
+    let student_folded = fold_turkish_and_accents(&parsed.student_name).to_ascii_lowercase();
+    let raw_folded = fold_turkish_and_accents(raw_text).to_ascii_lowercase();
+    let raw_upper = raw_folded.to_ascii_uppercase();
+
+    const HONORIFICS: &[&str] = &[
+        "ustaz", "ustadz", "ustazah", "ustadzah", "guru", "cikgu", "bapak", "ibu", "pak", "bu",
+        "hoca", "hocam", "wali", "kelas",
+    ];
+
+    let mut best: Option<(usize, usize)> = None;
+
+    for (idx, teacher) in teachers.iter().enumerate() {
+        let mut score = 0usize;
+
+        for raw_kw in teacher.student_keywords.split([',', ';', '\n']) {
+            let kw = fold_turkish_and_accents(raw_kw).trim().to_ascii_lowercase();
+            if kw.len() < 2 {
+                continue;
+            }
+            if !student_folded.is_empty() && student_folded.contains(&kw) {
+                score += 100 + kw.len();
+            } else if raw_folded.contains(&kw) {
+                score += 50 + kw.len();
+            }
+        }
+
+        let name_folded = fold_turkish_and_accents(&teacher.name)
+            .trim()
+            .to_ascii_lowercase();
+        if name_folded.len() >= 3 && raw_folded.contains(&name_folded) {
+            score += 40 + name_folded.len();
+        } else {
+            for part in name_folded.split_whitespace() {
+                if part.len() >= 4
+                    && !HONORIFICS.contains(&part)
+                    && contains_whole_word(&raw_upper, &part.to_ascii_uppercase())
+                {
+                    score += 25;
+                }
+            }
+        }
+
+        if score > 0 && best.map(|(best_s, _)| score > best_s).unwrap_or(true) {
+            best = Some((score, idx));
+        }
+    }
+
+    if let Some((_, idx)) = best {
+        return Some(idx);
+    }
+
+    if teachers.len() == 1 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 pub fn classify_category(vendor: &str, text: &str) -> String {
+    if detect_student_fee(vendor, text) {
+        return "Yuran Siswa".to_string();
+    }
+
     let combined = format!(
         "{} {}",
         fold_turkish_and_accents(vendor),
