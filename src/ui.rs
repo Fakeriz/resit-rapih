@@ -11,12 +11,12 @@ use crate::extractor::{
     compute_file_sha256, extract_document, ExtractionOutcome, ExtractionSource, ThumbnailData,
 };
 use crate::lucian_ui::{
-    install_fonts, mono, mono_font, paint_avatar, paint_brand_mark, paint_dashed_rounded_rect,
-    paint_glass_specular_edge, paint_hairline, paint_icon, paint_mini_doc_badge,
-    paint_progress_ring, regular, regular_font, ux_checkbox, ux_day_night_switch,
-    ux_file_type_badge, ux_floating_toast, ux_icon_button, ux_kbd_badge, ux_kv_tile, ux_modal,
-    ux_radio, ux_segmented_tabs, ux_status_pill, ux_switch, ux_teacher_picker, SegTab, ToastKind,
-    ToastState, UxButton, UxIcon, UxModalConfig, UxTokens,
+    file_type_tag, install_fonts, mono, mono_font, paint_avatar, paint_brand_mark,
+    paint_dashed_rounded_rect, paint_glass_specular_edge, paint_hairline, paint_icon,
+    paint_mini_doc_badge, paint_progress_ring, regular, regular_font, ux_checkbox,
+    ux_day_night_switch, ux_file_type_badge, ux_floating_toast, ux_icon_button, ux_kbd_badge,
+    ux_kv_tile, ux_modal, ux_radio, ux_segmented_tabs, ux_status_pill, ux_switch,
+    ux_teacher_picker, SegTab, ToastKind, ToastState, UxButton, UxIcon, UxModalConfig, UxTokens,
 };
 use crate::mali_sync::{
     apply_mali_student_cache, fetch_mali_bootstrap, is_rm_currency, merge_bootstrap_into_config,
@@ -320,6 +320,7 @@ pub struct ResitRapihApp {
     pub selected_item_id: Option<u64>,
     pub search_query: String,
     pub status_filter: StatusFilter,
+    pub template_editor_open: bool,
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
     pub waha_modal: WahaSendModalState,
@@ -417,6 +418,7 @@ impl ResitRapihApp {
             selected_item_id: None,
             search_query: String::new(),
             status_filter: StatusFilter::All,
+            template_editor_open: false,
             settings_open: false,
             settings_tab: SettingsTab::FolderAndArchive,
             waha_modal: WahaSendModalState::default(),
@@ -807,31 +809,31 @@ impl ResitRapihApp {
         visuals.widgets.noninteractive.weak_bg_fill = t.surface_2;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, t.line);
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, t.ink);
-        visuals.widgets.noninteractive.corner_radius = CornerRadius::same(9);
+        visuals.widgets.noninteractive.corner_radius = CornerRadius::same(7);
 
         visuals.widgets.inactive.bg_fill = if t.is_dark { t.surface_2 } else { t.surface };
         visuals.widgets.inactive.weak_bg_fill = t.surface_2;
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, t.line_2);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, t.ink);
-        visuals.widgets.inactive.corner_radius = CornerRadius::same(9);
+        visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
 
         visuals.widgets.hovered.bg_fill = t.surface_2;
         visuals.widgets.hovered.weak_bg_fill = t.surface_3;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, t.accent);
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, t.ink);
-        visuals.widgets.hovered.corner_radius = CornerRadius::same(9);
+        visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
 
         visuals.widgets.active.bg_fill = t.accent;
         visuals.widgets.active.weak_bg_fill = t.accent;
         visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, t.accent_hover);
         visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, t.accent_ink);
-        visuals.widgets.active.corner_radius = CornerRadius::same(9);
+        visuals.widgets.active.corner_radius = CornerRadius::same(7);
 
         visuals.widgets.open.bg_fill = t.surface_2;
         visuals.widgets.open.weak_bg_fill = t.surface_2;
         visuals.widgets.open.bg_stroke = Stroke::new(1.2_f32, t.accent);
         visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, t.ink);
-        visuals.widgets.open.corner_radius = CornerRadius::same(9);
+        visuals.widgets.open.corner_radius = CornerRadius::same(7);
 
         ctx.set_visuals(visuals);
 
@@ -1863,8 +1865,8 @@ impl ResitRapihApp {
             if self.items.iter().any(|i| i.id == sel_id) {
                 egui::SidePanel::right("inspector_panel")
                     .resizable(true)
-                    .default_width(320.0)
-                    .min_width(300.0)
+                    .default_width(306.0)
+                    .min_width(296.0)
                     .max_width(440.0)
                     .frame(egui::Frame::new().fill(t.page).inner_margin(Margin {
                         left: 0,
@@ -2277,125 +2279,37 @@ impl ResitRapihApp {
     fn render_template_and_filter_card(&mut self, ui: &mut egui::Ui, t: &UxTokens) {
         let mut config_changed = false;
         let rm = self.config.reduced_motion;
+        let is_empty_state = self.items.is_empty() && self.scan_progress.is_none();
+        let card_margin = if is_empty_state && !self.template_editor_open {
+            Margin::symmetric(14, 8)
+        } else {
+            Margin::symmetric(14, 10)
+        };
+
+        let sample = sample_preview_receipt();
+        let example_name =
+            render_target_filename(&self.config.template, &sample, Path::new("struk.pdf"));
+        let example_sub = if self.config.organize_into_folders {
+            format_subfolder_display(&render_target_subfolder(
+                &self.config.subfolder_template,
+                &sample,
+            ))
+        } else {
+            String::new()
+        };
+        let full_example = if example_sub.is_empty() {
+            example_name.clone()
+        } else {
+            format!("{example_sub}/{example_name}")
+        };
 
         let card_resp = egui::Frame::new()
             .fill(t.surface)
             .stroke(Stroke::new(1.0_f32, t.line))
             .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::symmetric(14, 10))
+            .inner_margin(card_margin)
             .show(ui, |ui| {
-                // Row 1: Template Nama File + Preset + Token Chips + Live Example Badge
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(t.semibold("Nama File:", 12.0, t.ink_2));
-
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.config.template)
-                            .font(mono_font(11.6))
-                            .desired_width(180.0)
-                            .hint_text("{date}_{vendor}_{amount}"),
-                    );
-                    if resp.changed() {
-                        config_changed = true;
-                    }
-
-                    egui::ComboBox::from_id_salt("template_preset_combo")
-                        .selected_text(regular("Preset", 11.6, t.ink))
-                        .width(68.0)
-                        .show_ui(ui, |ui| {
-                            for (label, tpl) in TEMPLATE_PRESETS {
-                                if ui
-                                    .selectable_label(self.config.template == *tpl, *label)
-                                    .clicked()
-                                {
-                                    self.config.template = (*tpl).to_string();
-                                    config_changed = true;
-                                }
-                            }
-                        });
-
-                    for token in [
-                        "{date}",
-                        "{vendor}",
-                        "{student}",
-                        "{amount}",
-                        "{category}",
-                        "{invoice}",
-                    ] {
-                        if paint_token_chip(ui, token, t).clicked() {
-                            if !self.config.template.is_empty()
-                                && !self.config.template.ends_with('_')
-                                && !self.config.template.ends_with('-')
-                            {
-                                self.config.template.push('_');
-                            }
-                            self.config.template.push_str(token);
-                            config_changed = true;
-                        }
-                    }
-
-                    let sample = sample_preview_receipt();
-                    let example_name = render_target_filename(
-                        &self.config.template,
-                        &sample,
-                        Path::new("struk.pdf"),
-                    );
-                    let example_sub = if self.config.organize_into_folders {
-                        format_subfolder_display(&render_target_subfolder(
-                            &self.config.subfolder_template,
-                            &sample,
-                        ))
-                    } else {
-                        String::new()
-                    };
-                    let full_example = if example_sub.is_empty() {
-                        example_name.clone()
-                    } else {
-                        format!("{example_sub}/{example_name}")
-                    };
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        egui::Frame::new()
-                            .fill(t.surface_2)
-                            .stroke(Stroke::new(1.0_f32, t.line))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(8, 4))
-                            .show(ui, |ui| {
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.label(regular("Contoh:", 10.8, t.ink_3));
-                                    let mut job = LayoutJob::default();
-                                    if !example_sub.is_empty() {
-                                        job.append(
-                                            &format!("{example_sub}/"),
-                                            0.0,
-                                            TextFormat {
-                                                font_id: mono_font(10.8),
-                                                color: t.ink_2,
-                                                ..Default::default()
-                                            },
-                                        );
-                                    }
-                                    job.append(
-                                        &example_name,
-                                        0.0,
-                                        TextFormat {
-                                            font_id: mono_font(10.8),
-                                            color: t.accent,
-                                            ..Default::default()
-                                        },
-                                    );
-                                    ui.add(egui::Label::new(job).truncate())
-                                        .on_hover_text(full_example);
-                                });
-                            });
-                    });
-                });
-
-                ui.add_space(7.0);
-                paint_hairline(ui, t.line);
-                ui.add_space(7.0);
-
-                // Row 2: Folder Utama & Pengelompokan Subfolder Otomatis
+                // Top Row: 1-line Baris Aturan Arsip (Switch + Folder Utama + Contoh + Sesuaikan Pola)
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if ux_switch(
@@ -2415,7 +2329,6 @@ impl ResitRapihApp {
                     }
 
                     if self.config.organize_into_folders {
-                        // Subtle vertical divider
                         let (div_r, _) =
                             ui.allocate_exact_size(Vec2::new(4.0, 18.0), Sense::hover());
                         ui.painter().line_segment(
@@ -2434,8 +2347,7 @@ impl ResitRapihApp {
                             let label = format!("Utama: {}", folder_badge_name(root, 16));
                             if UxButton::secondary(&label)
                                 .icon(UxIcon::Folder)
-                                .dot(t.mint_dot)
-                                .min_size(Vec2::new(0.0, 26.0))
+                                .min_size(Vec2::new(0.0, 28.0))
                                 .corner_radius(8)
                                 .show(ui, t)
                                 .on_hover_text(format!(
@@ -2464,7 +2376,7 @@ impl ResitRapihApp {
                             }
                         } else if UxButton::secondary("Utama: Folder Sumber")
                             .icon(UxIcon::Folder)
-                            .min_size(Vec2::new(0.0, 26.0))
+                            .min_size(Vec2::new(0.0, 28.0))
                             .corner_radius(8)
                             .show(ui, t)
                             .on_hover_text(
@@ -2477,65 +2389,179 @@ impl ResitRapihApp {
                                 config_changed = true;
                             }
                         }
+                    }
 
-                        ui.add_space(2.0);
-                        ui.label(t.semibold("Pola:", 12.0, t.ink_2));
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.config.subfolder_template)
-                                    .font(mono_font(11.6))
-                                    .desired_width(196.0)
-                                    .hint_text(DEFAULT_SUBFOLDER_TEMPLATE),
+                    let toggle_label = if self.template_editor_open {
+                        "Sembunyikan Pola"
+                    } else {
+                        "Sesuaikan Pola"
+                    };
+                    let toggle_reserve_w = if self.template_editor_open {
+                        166.0
+                    } else {
+                        148.0
+                    };
+                    let preview_budget = (ui.available_width() - toggle_reserve_w).max(0.0);
+                    if preview_budget >= 110.0 {
+                        let (div_r, _) =
+                            ui.allocate_exact_size(Vec2::new(4.0, 18.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(div_r.center().x, div_r.top()),
+                                Pos2::new(div_r.center().x, div_r.bottom()),
+                            ],
+                            Stroke::new(1.0_f32, t.line),
+                        );
+
+                        let preview_font = mono_font(11.0);
+                        let disp_example = fit_middle_truncate(
+                            ui.painter(),
+                            &full_example,
+                            &preview_font,
+                            (preview_budget - 56.0).max(80.0),
+                        );
+                        ui.label(regular("Contoh:", 11.0, t.ink_3));
+                        ui.label(mono(disp_example, 11.0, t.ink_2))
+                            .on_hover_text(&full_example);
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if UxButton::secondary(toggle_label)
+                            .icon(UxIcon::Sliders)
+                            .min_size(Vec2::new(124.0, 28.0))
+                            .corner_radius(8)
+                            .show(ui, t)
+                            .on_hover_text(
+                                "Tampilkan atau sembunyikan editor pola nama file & subfolder",
                             )
-                            .changed()
+                            .clicked()
                         {
+                            self.template_editor_open = !self.template_editor_open;
+                        }
+                    });
+                });
+
+                // Collapsible Pattern Editor Drawer (wrapped chips so zero edge spill at 960px or 1480px)
+                if self.template_editor_open {
+                    ui.add_space(7.0);
+                    paint_hairline(ui, t.line);
+                    ui.add_space(7.0);
+
+                    // Row A: Nama File
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                        ui.label(t.semibold("Nama File:", 12.0, t.ink_2));
+
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.config.template)
+                                .font(mono_font(11.6))
+                                .desired_width(190.0)
+                                .hint_text("{date}_{vendor}_{amount}"),
+                        );
+                        if resp.changed() {
                             config_changed = true;
                         }
 
-                        egui::ComboBox::from_id_salt("subfolder_preset_combo")
+                        egui::ComboBox::from_id_salt("template_preset_combo")
                             .selected_text(regular("Preset", 11.6, t.ink))
                             .width(68.0)
                             .show_ui(ui, |ui| {
-                                for (label, tpl) in SUBFOLDER_PRESETS {
+                                for (label, tpl) in TEMPLATE_PRESETS {
                                     if ui
-                                        .selectable_label(
-                                            self.config.subfolder_template == *tpl,
-                                            *label,
-                                        )
+                                        .selectable_label(self.config.template == *tpl, *label)
                                         .clicked()
                                     {
-                                        self.config.subfolder_template = (*tpl).to_string();
+                                        self.config.template = (*tpl).to_string();
                                         config_changed = true;
                                     }
                                 }
                             });
 
-                        for token in ["{category}", "{year}-{month}", "{vendor}", "{student}"] {
+                        for token in [
+                            "{date}",
+                            "{vendor}",
+                            "{student}",
+                            "{amount}",
+                            "{category}",
+                            "{invoice}",
+                        ] {
                             if paint_token_chip(ui, token, t).clicked() {
-                                append_subfolder_token(&mut self.config.subfolder_template, token);
+                                if !self.config.template.is_empty()
+                                    && !self.config.template.ends_with('_')
+                                    && !self.config.template.ends_with('-')
+                                {
+                                    self.config.template.push('_');
+                                }
+                                self.config.template.push_str(token);
                                 config_changed = true;
                             }
                         }
-                    } else {
-                        ui.add_space(4.0);
-                        ui.label(regular(
-                            "Mode satu folder: file di-rename di folder asalnya tanpa membuat subfolder.",
-                            11.8,
-                            t.ink_3,
-                        ));
+                    });
+
+                    // Row B: Pola Subfolder (only when organize_into_folders is enabled)
+                    if self.config.organize_into_folders {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                            ui.label(t.semibold("Pola Subfolder:", 12.0, t.ink_2));
+
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.config.subfolder_template)
+                                        .font(mono_font(11.6))
+                                        .desired_width(190.0)
+                                        .hint_text(DEFAULT_SUBFOLDER_TEMPLATE),
+                                )
+                                .changed()
+                            {
+                                config_changed = true;
+                            }
+
+                            egui::ComboBox::from_id_salt("subfolder_preset_combo")
+                                .selected_text(regular("Preset", 11.6, t.ink))
+                                .width(68.0)
+                                .show_ui(ui, |ui| {
+                                    for (label, tpl) in SUBFOLDER_PRESETS {
+                                        if ui
+                                            .selectable_label(
+                                                self.config.subfolder_template == *tpl,
+                                                *label,
+                                            )
+                                            .clicked()
+                                        {
+                                            self.config.subfolder_template = (*tpl).to_string();
+                                            config_changed = true;
+                                        }
+                                    }
+                                });
+
+                            for token in ["{category}", "{year}-{month}", "{vendor}", "{student}"] {
+                                if paint_token_chip(ui, token, t).clicked() {
+                                    append_subfolder_token(
+                                        &mut self.config.subfolder_template,
+                                        token,
+                                    );
+                                    config_changed = true;
+                                }
+                            }
+                        });
                     }
-                });
+                }
 
                 if config_changed {
                     self.recompute_targets();
                     self.save_config();
                 }
 
+                if is_empty_state {
+                    return;
+                }
+
                 ui.add_space(7.0);
                 paint_hairline(ui, t.line);
                 ui.add_space(7.0);
 
-                // Row 3: #416 Sliding Pill Segmented Tabs + Live Currency Summary + Search Box
+                // Filter, Live Totals & Search Row (only when queue is active)
                 let total_n = self.items.len();
                 let ready_n = self
                     .items
@@ -2631,7 +2657,7 @@ impl ResitRapihApp {
                             .iter()
                             .map(|(cur, sum)| format_currency_total(cur, *sum))
                             .collect();
-                        let summary_text = format!("Total: {}", summary_parts.join(" · "));
+                        let amounts_text = summary_parts.join(" · ");
 
                         let mut hover_lines = vec![format!(
                             "Ringkasan nominal ({} dokumen tampil):",
@@ -2657,42 +2683,48 @@ impl ResitRapihApp {
                         let pill = egui::Frame::new()
                             .fill(t.surface_2)
                             .stroke(Stroke::new(1.0_f32, t.line))
-                            .corner_radius(CornerRadius::same(9))
+                            .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(9, 5))
                             .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(mono(&summary_text, 11.2, t.accent))
-                                        .truncate(),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.label(regular("Total:", 11.2, t.ink_3));
+                                    ui.add(
+                                        egui::Label::new(mono(&amounts_text, 11.5, t.ink))
+                                            .truncate(),
+                                    );
+                                });
                             });
                         pill.response.on_hover_text(hover_tip);
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let search_w = 232.0;
+                        let search_w = 244.0_f32.min(ui.available_width().max(170.0));
+                        let inner_w = (search_w - 20.0).max(150.0);
                         egui::Frame::new()
                             .fill(t.surface_2)
                             .stroke(Stroke::new(1.0_f32, t.line))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(10, 5))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(10, 4))
                             .show(ui, |ui| {
-                                ui.set_width(search_w);
+                                ui.set_width(inner_w);
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    ui.spacing_mut().item_spacing.x = 6.0;
                                     let (ic_r, _) =
                                         ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                                     paint_icon(ui.painter(), ic_r, UxIcon::Search, t.ink_3);
 
                                     let input_w = if self.search_query.is_empty() {
-                                        search_w - 24.0
+                                        (inner_w - 22.0).max(110.0)
                                     } else {
-                                        search_w - 48.0
+                                        (inner_w - 46.0).max(90.0)
                                     };
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.search_query)
                                             .frame(false)
+                                            .font(regular_font(12.0))
                                             .desired_width(input_w)
-                                            .hint_text("Cari file, vendor, siswa, nominal\u{2026}"),
+                                            .hint_text("Cari vendor, siswa, nominal\u{2026}"),
                                     );
 
                                     if !self.search_query.is_empty()
@@ -2868,27 +2900,12 @@ impl ResitRapihApp {
                                 .allocate_exact_size(Vec2::new(168.0, 44.0), Sense::hover());
                             let dc = docs_rect.center();
                             let dp = ui.painter();
-                            paint_mini_doc_badge(
-                                dp,
-                                dc + Vec2::new(-52.0, 0.0),
-                                "PDF",
-                                Color32::from_rgb(0xE5, 0x48, 0x4D),
-                                t,
-                            );
-                            paint_mini_doc_badge(
-                                dp,
-                                dc,
-                                "JPG",
-                                Color32::from_rgb(0x00, 0x90, 0xFF),
-                                t,
-                            );
-                            paint_mini_doc_badge(
-                                dp,
-                                dc + Vec2::new(52.0, 0.0),
-                                "PNG",
-                                Color32::from_rgb(0x8E, 0x4E, 0xC6),
-                                t,
-                            );
+                            let (pdf_lbl, pdf_col) = file_type_tag("sample.pdf");
+                            let (jpg_lbl, jpg_col) = file_type_tag("sample.jpg");
+                            let (png_lbl, png_col) = file_type_tag("sample.png");
+                            paint_mini_doc_badge(dp, dc + Vec2::new(-52.0, 0.0), pdf_lbl, pdf_col, t);
+                            paint_mini_doc_badge(dp, dc, jpg_lbl, jpg_col, t);
+                            paint_mini_doc_badge(dp, dc + Vec2::new(52.0, 0.0), png_lbl, png_col, t);
 
                             ui.add_space(18.0);
                             ui.horizontal(|ui| {
@@ -3038,17 +3055,19 @@ impl ResitRapihApp {
                 }
 
                 let avail_height = ui.available_height().max(200.0);
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 5.0;
                 let avail_w = ui.available_width();
                 let any_mali_synced = visible
                     .iter()
                     .any(|&idx| self.items[idx].mali_synced.is_some());
-                let status_col_w = if any_mali_synced { 154.0 } else { 104.0 };
-                let fixed_and_gaps = 28.0 + 82.0 + 68.0 + status_col_w + 42.0;
-                let flex_budget = (avail_w - fixed_and_gaps).max(200.0);
-                let orig_col_w = (flex_budget * 0.28).clamp(80.0, 155.0);
-                let vendor_col_w = (flex_budget * 0.22).clamp(66.0, 120.0);
-                let target_col_w = (flex_budget - orig_col_w - vendor_col_w).max(96.0);
+                let status_col_w = if any_mali_synced { 142.0 } else { 96.0 };
+                let date_col_w = 88.0;
+                let total_col_w = 70.0;
+                let fixed_and_gaps = 26.0 + date_col_w + total_col_w + status_col_w + 32.0;
+                let flex_budget = (avail_w - fixed_and_gaps).max(240.0);
+                let orig_col_w = (flex_budget * 0.27).clamp(92.0, 146.0);
+                let vendor_col_w = (flex_budget * 0.22).clamp(76.0, 124.0);
+                let target_col_w = (flex_budget - orig_col_w - vendor_col_w).max(144.0);
 
                 TableBuilder::new(ui)
                     .striped(true)
@@ -3057,16 +3076,16 @@ impl ResitRapihApp {
                     .sense(Sense::click())
                     .min_scrolled_height(avail_height)
                     .max_scroll_height(avail_height)
-                    .column(Column::exact(28.0))
+                    .column(Column::exact(26.0))
                     .column(Column::exact(orig_col_w).clip(true))
-                    .column(Column::exact(82.0))
+                    .column(Column::exact(date_col_w))
                     .column(Column::exact(vendor_col_w).clip(true))
-                    .column(Column::exact(68.0))
+                    .column(Column::exact(total_col_w))
                     .column(Column::exact(target_col_w).clip(true))
                     .column(Column::exact(status_col_w).clip(true))
                     .header(32.0, |mut header| {
                         header.col(|ui| {
-                            ui.add_space(6.0);
+                            ui.add_space(5.0);
                             let mut checked = all_checked;
                             if ux_checkbox(ui, &mut checked, !actionable_visible.is_empty(), t, rm)
                                 .changed()
@@ -3077,7 +3096,7 @@ impl ResitRapihApp {
                         for title in [
                             "Nama Asli",
                             "Tanggal",
-                            "Vendor / Siswa",
+                            "Vendor",
                             "Total",
                             "Tujuan / Nama Baru",
                             "Status",
@@ -3088,7 +3107,7 @@ impl ResitRapihApp {
                         }
                     })
                     .body(|body| {
-                        body.rows(38.0, visible.len(), |mut row| {
+                        body.rows(44.0, visible.len(), |mut row| {
                             let idx = visible[row.index()];
                             let item = &mut self.items[idx];
                             let is_selected_row = self.selected_item_id == Some(item.id);
@@ -3104,16 +3123,28 @@ impl ResitRapihApp {
                                     );
                                     ui.painter().rect_filled(bar, CornerRadius::same(2), t.accent);
                                 }
-                                ui.add_space(6.0);
+                                ui.add_space(5.0);
                                 ux_checkbox(ui, &mut item.selected, !item.status.is_done(), t, rm);
                             });
 
-                            // Col 2: #432 file-type badge + original filename
+                            // Col 2: #432 file-type badge + pixel-fitted middle-truncated original filename
                             row.col(|ui| {
-                                ui.spacing_mut().item_spacing.x = 7.0;
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 ux_file_type_badge(ui, &item.original_name, t);
-                                ui.label(regular(&item.original_name, 12.5, t.ink))
-                                    .on_hover_text(item.path.display().to_string());
+                                let font = regular_font(11.8);
+                                let disp_orig = fit_middle_truncate(
+                                    ui.painter(),
+                                    &item.original_name,
+                                    &font,
+                                    (orig_col_w - 38.0).max(36.0),
+                                );
+                                let lbl_resp = ui.add(
+                                    egui::Label::new(regular(disp_orig, 11.8, t.ink))
+                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                                if !modal_open {
+                                    lbl_resp.on_hover_text(item.path.display().to_string());
+                                }
                             });
 
                             // Col 3: Monospace ISO date
@@ -3136,9 +3167,8 @@ impl ResitRapihApp {
                                 }
                             });
 
-                            // Col 4: Vendor + inline Student tag
+                            // Col 4: Vendor + inline Student tag (pixel-fitted with breathing room before Total)
                             row.col(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
                                 let v = if item.parsed.vendor.is_empty() {
                                     "TanpaVendor"
                                 } else {
@@ -3149,13 +3179,24 @@ impl ResitRapihApp {
                                 } else {
                                     t.ink
                                 };
-                                ui.label(regular(v, 12.5, v_col));
-                                if !item.parsed.student_name.trim().is_empty() {
-                                    ui.label(regular(
-                                        format!("· {}", item.parsed.student_name.trim()),
-                                        11.5,
-                                        t.ink_2,
-                                    ));
+                                let full_vendor = if item.parsed.student_name.trim().is_empty() {
+                                    v.to_string()
+                                } else {
+                                    format!("{v} · {}", item.parsed.student_name.trim())
+                                };
+                                let v_font = regular_font(12.2);
+                                let disp_v = fit_middle_truncate(
+                                    ui.painter(),
+                                    &full_vendor,
+                                    &v_font,
+                                    (vendor_col_w - 8.0).max(44.0),
+                                );
+                                let resp = ui.add(
+                                    egui::Label::new(regular(disp_v, 12.2, v_col))
+                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                                if !modal_open && full_vendor.chars().count() > 12 {
+                                    resp.on_hover_text(full_vendor);
                                 }
                             });
 
@@ -3174,36 +3215,43 @@ impl ResitRapihApp {
                                 ui.label(mono(amt, 12.0, col));
                             });
 
-                            // Col 6: Target destination subfolder + filename preview
+                            // Col 6: Two-deck target filename + subfolder preview (pixel-fitted)
                             row.col(|ui| {
                                 let full_dest = item.target_dir.join(&item.target_name);
                                 let sub_disp = format_subfolder_display(&item.target_subfolder);
-                                let mut job = LayoutJob::default();
-                                if !sub_disp.is_empty() {
-                                    job.append(
-                                        &format!("{sub_disp}/"),
-                                        0.0,
-                                        TextFormat {
-                                            font_id: mono_font(11.2),
-                                            color: t.ink_2,
-                                            ..Default::default()
-                                        },
-                                    );
-                                }
-                                job.append(
+                                let name_font = mono_font(11.4);
+                                let sub_font = mono_font(10.0);
+                                let fit_w = (target_col_w - 4.0).max(80.0);
+                                let disp_name = fit_middle_truncate(
+                                    ui.painter(),
                                     &item.target_name,
-                                    0.0,
-                                    TextFormat {
-                                        font_id: mono_font(11.5),
-                                        color: t.accent,
-                                        ..Default::default()
-                                    },
+                                    &name_font,
+                                    fit_w,
                                 );
-                                let lbl_resp = ui.add(
-                                    egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend),
-                                );
+                                let name_col = if is_selected_row { t.accent } else { t.ink };
+                                let resp = ui
+                                    .vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.5;
+                                        ui.add(
+                                            egui::Label::new(mono(disp_name, 11.4, name_col))
+                                                .wrap_mode(egui::TextWrapMode::Extend),
+                                        );
+                                        if !sub_disp.is_empty() {
+                                            let disp_sub = fit_middle_truncate(
+                                                ui.painter(),
+                                                &sub_disp,
+                                                &sub_font,
+                                                fit_w,
+                                            );
+                                            ui.add(
+                                                egui::Label::new(mono(disp_sub, 10.0, t.ink_3))
+                                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                            );
+                                        }
+                                    })
+                                    .response;
                                 if !modal_open {
-                                    lbl_resp.on_hover_text(full_dest.display().to_string());
+                                    resp.on_hover_text(full_dest.display().to_string());
                                 }
                             });
 
@@ -3241,7 +3289,7 @@ impl ResitRapihApp {
                                         }
                                     } else {
                                         let (fg, bg, dot) = match &item.status {
-                                            ItemStatus::Ready => (t.mint_fg, t.mint_bg, t.mint_dot),
+                                            ItemStatus::Ready => (t.ink_2, t.surface_2, t.ink_3),
                                             ItemStatus::NeedsReview(_) => {
                                                 (t.warn_fg, t.warn_bg, t.warn_dot)
                                             }
@@ -3384,371 +3432,399 @@ impl ResitRapihApp {
             });
         });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         paint_hairline(ui, t.line);
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let item = &mut self.items[idx];
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                let item = &mut self.items[idx];
 
-            // Filename + file-type badge
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                ux_file_type_badge(ui, &item.original_name, t);
-                ui.label(t.semibold(&item.original_name, 13.5, t.ink));
-            });
-            ui.add_space(8.0);
+                // Filename + file-type badge (single-line pixel-fitted so header stays crisp)
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    ux_file_type_badge(ui, &item.original_name, t);
+                    let hdr_font = t.semibold_font(12.6);
+                    let fit_hdr = fit_middle_truncate(
+                        ui.painter(),
+                        &item.original_name,
+                        &hdr_font,
+                        (ui.available_width() - 6.0).max(110.0),
+                    );
+                    ui.add(
+                        egui::Label::new(t.semibold(fit_hdr, 12.6, t.ink))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                    .on_hover_text(&item.original_name);
+                });
+                ui.add_space(7.0);
 
-            // #273 Two-column surface_2 rounded-10px KV summary tiles
-            let (status_lbl, status_col) = if let Some(guru) = &item.wa_sent_to {
-                (format!("Terkirim ({guru})"), t.mint_fg)
-            } else {
-                let col = match &item.status {
-                    ItemStatus::Ready => t.mint_fg,
-                    ItemStatus::NeedsReview(_) => t.warn_fg,
-                    ItemStatus::AlreadyMatching | ItemStatus::Renamed => t.info_fg,
-                    ItemStatus::Error(_) => t.danger_fg,
-                };
-                (item.status.label().to_string(), col)
-            };
-            ui.columns(2, |cols| {
-                ux_kv_tile(&mut cols[0], "SUMBER", item.source.label(), t.ink, t);
-                ux_kv_tile(&mut cols[1], "STATUS", &status_lbl, status_col, t);
-            });
-
-            if let Some(mali_badge) = &item.mali_synced {
-                ui.add_space(8.0);
-                let is_draft = mali_badge.contains("Draft");
-                let (m_fg, m_bg, m_dot) = if is_draft {
-                    (t.info_fg, t.info_bg, t.info_dot)
+                // #273 Two-column surface_2 rounded-10px KV summary tiles (equal 1-line height)
+                let (status_lbl, status_col, status_tip) = if let Some(guru) = &item.wa_sent_to {
+                    (
+                        "Terkirim WA".to_string(),
+                        t.mint_fg,
+                        Some(format!("Terkirim via WAHA ke {guru}")),
+                    )
                 } else {
-                    (t.mint_fg, t.mint_bg, t.mint_dot)
-                };
-                egui::Frame::new()
-                    .fill(m_bg)
-                    .stroke(Stroke::new(1.0_f32, m_dot))
-                    .corner_radius(CornerRadius::same(9))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let (ic_r, _) =
-                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            paint_icon(ui.painter(), ic_r, UxIcon::CloudSync, m_fg);
-                            ui.label(t.semibold("Status Mali:", 11.5, m_fg));
-                            ui.label(mono(mali_badge, 11.5, m_fg));
-                        });
-                    });
-            }
-
-            if let Some(dup_reason) = &item.duplicate_of {
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(t.warn_bg)
-                    .stroke(Stroke::new(1.0_f32, t.warn_dot))
-                    .corner_radius(CornerRadius::same(9))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let (ic_r, _) =
-                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            paint_icon(ui.painter(), ic_r, UxIcon::AlertTriangle, t.warn_fg);
-                            ui.label(t.semibold("Terindikasi Duplikat:", 11.5, t.warn_fg));
-                            ui.label(regular(dup_reason, 11.5, t.warn_fg));
-                        });
-                    });
-            }
-
-            if let Some(detail) = item.status.detail() {
-                ui.add_space(8.0);
-                let (fg, bg) = match &item.status {
-                    ItemStatus::Error(_) => (t.danger_fg, t.danger_bg),
-                    _ => (t.warn_fg, t.warn_bg),
-                };
-                egui::Frame::new()
-                    .fill(bg)
-                    .corner_radius(CornerRadius::same(9))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let (ic_r, _) =
-                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            paint_icon(ui.painter(), ic_r, UxIcon::AlertTriangle, fg);
-                            ui.label(regular(detail, 11.5, fg));
-                        });
-                    });
-            }
-
-            // Lazy upload thumbnail texture
-            if item.texture.is_none() {
-                if let Some(thumb) = &item.thumbnail {
-                    let color_img = egui::ColorImage::from_rgba_unmultiplied(
-                        [thumb.width, thumb.height],
-                        &thumb.rgba,
-                    );
-                    let tex = ctx.load_texture(
-                        format!("thumb_{}", item.id),
-                        color_img,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    item.texture = Some(tex);
-                }
-            }
-
-            if let Some(tex) = &item.texture {
-                ui.add_space(10.0);
-                let tex_size = tex.size_vec2();
-                let max_w = ui.available_width().min(290.0);
-                let max_h = 115.0;
-                let scale = (max_w / tex_size.x).min(max_h / tex_size.y).min(1.0);
-                let draw_size = tex_size * scale;
-                egui::Frame::new()
-                    .fill(t.surface_2)
-                    .stroke(Stroke::new(1.0_f32, t.line))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(8, 8))
-                    .show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.image((tex.id(), draw_size));
-                        });
-                    });
-            }
-
-            ui.add_space(12.0);
-            ui.label(t.semibold("Data Terdeteksi", 12.0, t.ink_2));
-            ui.add_space(6.0);
-
-            let input_w = (ui.available_width() - 96.0).clamp(150.0, 240.0);
-            egui::Grid::new("inspector_fields_grid")
-                .num_columns(2)
-                .spacing([8.0, 7.0])
-                .show(ui, |ui| {
-                    let date_label = if item.parsed.date_from_file_mtime {
-                        "Tanggal (file):"
-                    } else {
-                        "Tanggal:"
+                    let col = match &item.status {
+                        ItemStatus::Ready => t.ink,
+                        ItemStatus::NeedsReview(_) => t.warn_fg,
+                        ItemStatus::AlreadyMatching | ItemStatus::Renamed => t.info_fg,
+                        ItemStatus::Error(_) => t.danger_fg,
                     };
-                    ui.label(regular(date_label, 12.0, t.ink_2));
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut item.parsed.date)
-                                .font(mono_font(12.0))
-                                .desired_width(input_w)
-                                .hint_text("YYYY-MM-DD"),
-                        )
-                        .changed()
-                    {
-                        item.parsed.date_from_file_mtime = false;
-                        field_edited = true;
+                    (item.status.label().to_string(), col, None)
+                };
+                ui.columns(2, |cols| {
+                    ux_kv_tile(&mut cols[0], "SUMBER", item.source.label(), t.ink, t);
+                    ux_kv_tile(&mut cols[1], "STATUS", &status_lbl, status_col, t);
+                    if let Some(tip) = &status_tip {
+                        cols[1]
+                            .interact(
+                                cols[1].min_rect(),
+                                Id::new("insp_status_tip"),
+                                Sense::hover(),
+                            )
+                            .on_hover_text(tip);
                     }
-                    ui.end_row();
+                });
 
-                    ui.label(regular("Vendor:", 12.0, t.ink_2));
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut item.parsed.vendor)
-                                .desired_width(input_w)
-                                .hint_text("Nama toko / penyedia"),
-                        )
-                        .changed()
-                    {
-                        field_edited = true;
-                    }
-                    ui.end_row();
-
-                    ui.label(regular("Total:", 12.0, t.ink_2));
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut item.parsed.amount)
-                                .font(mono_font(12.0))
-                                .desired_width(input_w)
-                                .hint_text("Rp125000 / RM45.90"),
-                        )
-                        .changed()
-                    {
-                        field_edited = true;
-                    }
-                    ui.end_row();
-
-                    ui.label(regular("No. Resit:", 12.0, t.ink_2));
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut item.parsed.invoice)
-                                .font(mono_font(12.0))
-                                .desired_width(input_w)
-                                .hint_text("Opsional"),
-                        )
-                        .changed()
-                    {
-                        field_edited = true;
-                    }
-                    ui.end_row();
-
-                    ui.label(regular("Kategori:", 12.0, t.ink_2));
-                    egui::ComboBox::from_id_salt("inspector_category")
-                        .selected_text(if item.parsed.category.is_empty() {
-                            "Lainnya"
-                        } else {
-                            &item.parsed.category
-                        })
-                        .width(input_w)
-                        .show_ui(ui, |ui| {
-                            for &cat in CATEGORIES {
-                                if ui
-                                    .selectable_label(item.parsed.category == cat, cat)
-                                    .clicked()
-                                {
-                                    item.parsed.category = cat.to_string();
-                                    item.parsed.is_student_fee = cat == "Yuran Siswa";
-                                    field_edited = true;
-                                }
-                            }
+                if let Some(mali_badge) = &item.mali_synced {
+                    ui.add_space(7.0);
+                    let is_draft = mali_badge.contains("Draft");
+                    let (m_fg, m_bg, m_dot) = if is_draft {
+                        (t.info_fg, t.info_bg, t.info_dot)
+                    } else {
+                        (t.mint_fg, t.mint_bg, t.mint_dot)
+                    };
+                    egui::Frame::new()
+                        .fill(m_bg)
+                        .stroke(Stroke::new(1.0_f32, m_dot))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (ic_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                paint_icon(ui.painter(), ic_r, UxIcon::CloudSync, m_fg);
+                                ui.label(t.semibold("Status Mali:", 11.5, m_fg));
+                                ui.label(mono(mali_badge, 11.5, m_fg));
+                            });
                         });
-                    ui.end_row();
+                }
 
-                    ui.label(regular("Yuran Siswa:", 12.0, t.ink_2));
-                    let mut is_fee =
-                        item.parsed.is_student_fee || item.parsed.category == "Yuran Siswa";
-                    if ux_switch(ui, &mut is_fee, "Resit Yuran Siswa", true, t, rm).changed() {
-                        item.parsed.is_student_fee = is_fee;
-                        if is_fee {
-                            item.parsed.category = "Yuran Siswa".to_string();
-                        } else if item.parsed.category == "Yuran Siswa" {
-                            item.parsed.category = "Lainnya".to_string();
-                        }
-                        field_edited = true;
+                if let Some(dup_reason) = &item.duplicate_of {
+                    ui.add_space(7.0);
+                    egui::Frame::new()
+                        .fill(t.warn_bg)
+                        .stroke(Stroke::new(1.0_f32, t.warn_dot))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let (ic_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                paint_icon(ui.painter(), ic_r, UxIcon::AlertTriangle, t.warn_fg);
+                                ui.label(t.semibold("Terindikasi Duplikat:", 11.5, t.warn_fg));
+                                ui.label(regular(dup_reason, 11.5, t.warn_fg));
+                            });
+                        });
+                }
+
+                if let Some(detail) = item.status.detail() {
+                    ui.add_space(7.0);
+                    let (fg, bg) = match &item.status {
+                        ItemStatus::Error(_) => (t.danger_fg, t.danger_bg),
+                        _ => (t.warn_fg, t.warn_bg),
+                    };
+                    egui::Frame::new()
+                        .fill(bg)
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let (ic_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                paint_icon(ui.painter(), ic_r, UxIcon::AlertTriangle, fg);
+                                ui.label(regular(detail, 11.5, fg));
+                            });
+                        });
+                }
+
+                // Lazy upload thumbnail texture
+                if item.texture.is_none() {
+                    if let Some(thumb) = &item.thumbnail {
+                        let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                            [thumb.width, thumb.height],
+                            &thumb.rgba,
+                        );
+                        let tex = ctx.load_texture(
+                            format!("thumb_{}", item.id),
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        item.texture = Some(tex);
                     }
-                    ui.end_row();
+                }
 
-                    if item.parsed.is_student_fee
-                        || item.parsed.category == "Yuran Siswa"
-                        || !item.parsed.student_name.is_empty()
-                    {
-                        ui.label(regular("Nama Siswa:", 12.0, t.ink_2));
+                if let Some(tex) = &item.texture {
+                    ui.add_space(6.0);
+                    let tex_size = tex.size_vec2();
+                    let max_w = ui.available_width().min(276.0);
+                    let max_h = 72.0;
+                    let scale = (max_w / tex_size.x).min(max_h / tex_size.y).min(1.0);
+                    let draw_size = tex_size * scale;
+                    egui::Frame::new()
+                        .fill(t.surface_2)
+                        .stroke(Stroke::new(1.0_f32, t.line))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.image((tex.id(), draw_size));
+                            });
+                        });
+                }
+
+                ui.add_space(7.0);
+                ui.label(t.semibold("Data Terdeteksi", 12.0, t.ink_2));
+                ui.add_space(4.0);
+
+                let input_w = (ui.available_width() - 94.0).clamp(144.0, 236.0);
+                egui::Grid::new("inspector_fields_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.5])
+                    .show(ui, |ui| {
+                        let date_label = if item.parsed.date_from_file_mtime {
+                            "Tanggal (file):"
+                        } else {
+                            "Tanggal:"
+                        };
+                        ui.label(regular(date_label, 12.0, t.ink_2));
                         if ui
                             .add(
-                                egui::TextEdit::singleline(&mut item.parsed.student_name)
+                                egui::TextEdit::singleline(&mut item.parsed.date)
+                                    .font(mono_font(12.0))
                                     .desired_width(input_w)
-                                    .hint_text("Nama siswa / murid"),
+                                    .hint_text("YYYY-MM-DD"),
+                            )
+                            .changed()
+                        {
+                            item.parsed.date_from_file_mtime = false;
+                            field_edited = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(regular("Vendor:", 12.0, t.ink_2));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut item.parsed.vendor)
+                                    .desired_width(input_w)
+                                    .hint_text("Nama toko / penyedia"),
                             )
                             .changed()
                         {
                             field_edited = true;
                         }
                         ui.end_row();
-                    }
-                });
 
-            ui.add_space(12.0);
-            ui.label(t.semibold("Preview Tujuan:", 11.5, t.ink_3));
-            ui.add_space(4.0);
-            let sub_disp = if self.config.organize_into_folders {
-                format_subfolder_display(&item.target_subfolder)
-            } else {
-                String::new()
-            };
-            let full_dest_hover = item
-                .target_dir
-                .join(&item.target_name)
-                .display()
-                .to_string();
-            let preview_frame = egui::Frame::new()
-                .fill(t.surface_2)
-                .stroke(Stroke::new(1.0_f32, t.line))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    if !sub_disp.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            let (ic_r, _) =
-                                ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                            paint_icon(ui.painter(), ic_r, UxIcon::Folder, t.ink_2);
-                            ui.label(mono(&sub_disp, 11.5, t.ink_2));
-                        });
-                        ui.add_space(3.0);
-                    }
-                    ui.label(mono(&item.target_name, 12.0, t.accent));
-                });
-            preview_frame.response.on_hover_text(full_dest_hover);
+                        ui.label(regular("Total:", 12.0, t.ink_2));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut item.parsed.amount)
+                                    .font(mono_font(12.0))
+                                    .desired_width(input_w)
+                                    .hint_text("Rp125000 / RM45.90"),
+                            )
+                            .changed()
+                        {
+                            field_edited = true;
+                        }
+                        ui.end_row();
 
-            ui.add_space(12.0);
-            let can_rename = !item.status.is_done();
-            let full_w = ui.available_width();
-            if UxButton::primary("Rename File Ini")
-                .icon(UxIcon::Check)
-                .enabled(can_rename)
-                .min_size(Vec2::new(full_w, 34.0))
-                .corner_radius(10)
-                .show(ui, t)
-                .clicked()
-            {
-                rename_this = true;
-            }
-            ui.add_space(6.0);
-            ui.columns(2, |cols| {
-                let w0 = cols[0].available_width();
-                if UxButton::secondary("Kirim via WAHA")
-                    .icon(UxIcon::Send)
-                    .min_size(Vec2::new(w0, 30.0))
-                    .show(&mut cols[0], t)
-                    .on_hover_text("Kirim resit ini ke Guru via WhatsApp (WAHA)")
+                        ui.label(regular("No. Resit:", 12.0, t.ink_2));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut item.parsed.invoice)
+                                    .font(mono_font(12.0))
+                                    .desired_width(input_w)
+                                    .hint_text("Opsional"),
+                            )
+                            .changed()
+                        {
+                            field_edited = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(regular("Kategori:", 12.0, t.ink_2));
+                        egui::ComboBox::from_id_salt("inspector_category")
+                            .selected_text(if item.parsed.category.is_empty() {
+                                "Lainnya"
+                            } else {
+                                &item.parsed.category
+                            })
+                            .width(input_w)
+                            .show_ui(ui, |ui| {
+                                for &cat in CATEGORIES {
+                                    if ui
+                                        .selectable_label(item.parsed.category == cat, cat)
+                                        .clicked()
+                                    {
+                                        item.parsed.category = cat.to_string();
+                                        item.parsed.is_student_fee = cat == "Yuran Siswa";
+                                        field_edited = true;
+                                    }
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label(regular("Yuran Siswa:", 12.0, t.ink_2));
+                        let mut is_fee =
+                            item.parsed.is_student_fee || item.parsed.category == "Yuran Siswa";
+                        if ux_switch(ui, &mut is_fee, "Resit Yuran Siswa", true, t, rm).changed() {
+                            item.parsed.is_student_fee = is_fee;
+                            if is_fee {
+                                item.parsed.category = "Yuran Siswa".to_string();
+                            } else if item.parsed.category == "Yuran Siswa" {
+                                item.parsed.category = "Lainnya".to_string();
+                            }
+                            field_edited = true;
+                        }
+                        ui.end_row();
+
+                        if item.parsed.is_student_fee
+                            || item.parsed.category == "Yuran Siswa"
+                            || !item.parsed.student_name.is_empty()
+                        {
+                            ui.label(regular("Nama Siswa:", 12.0, t.ink_2));
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut item.parsed.student_name)
+                                        .desired_width(input_w)
+                                        .hint_text("Nama siswa / murid"),
+                                )
+                                .changed()
+                            {
+                                field_edited = true;
+                            }
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(9.0);
+                ui.label(t.semibold("Preview Tujuan:", 11.5, t.ink_3));
+                ui.add_space(4.0);
+                let sub_disp = if self.config.organize_into_folders {
+                    format_subfolder_display(&item.target_subfolder)
+                } else {
+                    String::new()
+                };
+                let full_dest_hover = item
+                    .target_dir
+                    .join(&item.target_name)
+                    .display()
+                    .to_string();
+                let preview_frame = egui::Frame::new()
+                    .fill(t.surface_2)
+                    .stroke(Stroke::new(1.0_f32, t.line))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        if !sub_disp.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let (ic_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                paint_icon(ui.painter(), ic_r, UxIcon::Folder, t.ink_2);
+                                ui.label(mono(&sub_disp, 11.2, t.ink_2));
+                            });
+                            ui.add_space(2.0);
+                        }
+                        ui.label(mono(&item.target_name, 11.8, t.accent));
+                    });
+                preview_frame.response.on_hover_text(full_dest_hover);
+
+                ui.add_space(10.0);
+                let can_rename = !item.status.is_done();
+                let full_w = ui.available_width();
+                if UxButton::primary("Rename File Ini")
+                    .icon(UxIcon::Check)
+                    .enabled(can_rename)
+                    .min_size(Vec2::new(full_w, 34.0))
+                    .corner_radius(10)
+                    .show(ui, t)
                     .clicked()
                 {
-                    send_waha_this = true;
+                    rename_this = true;
                 }
-                let w1 = cols[1].available_width();
-                if UxButton::secondary("Buka Lokasi")
-                    .icon(UxIcon::ExternalLink)
-                    .min_size(Vec2::new(w1, 30.0))
-                    .show(&mut cols[1], t)
+                ui.add_space(6.0);
+                ui.columns(2, |cols| {
+                    let w0 = cols[0].available_width();
+                    if UxButton::secondary("Kirim via WAHA")
+                        .icon(UxIcon::Send)
+                        .min_size(Vec2::new(w0, 30.0))
+                        .show(&mut cols[0], t)
+                        .on_hover_text("Kirim resit ini ke Guru via WhatsApp (WAHA)")
+                        .clicked()
+                    {
+                        send_waha_this = true;
+                    }
+                    let w1 = cols[1].available_width();
+                    if UxButton::secondary("Buka Lokasi")
+                        .icon(UxIcon::ExternalLink)
+                        .min_size(Vec2::new(w1, 30.0))
+                        .show(&mut cols[1], t)
+                        .clicked()
+                    {
+                        open_location = true;
+                    }
+                });
+                ui.add_space(6.0);
+                let mali_btn_label = if mali_push_busy {
+                    "Mengirim ke Mali\u{2026}"
+                } else {
+                    "Kirim ke Mali"
+                };
+                if UxButton::secondary(mali_btn_label)
+                    .icon(UxIcon::CloudSync)
+                    .busy(mali_push_busy)
+                    .enabled(!mali_push_busy)
+                    .min_size(Vec2::new(full_w, 30.0))
+                    .corner_radius(9)
+                    .show(ui, t)
+                    .on_hover_text("Kirim dokumen RM ini ke pembukuan Mali (Fiş / Draft Fiş)")
                     .clicked()
                 {
-                    open_location = true;
+                    push_mali_this = true;
                 }
+
+                ui.add_space(10.0);
+                egui::CollapsingHeader::new(t.semibold("Teks Terbaca", 12.0, t.ink_2))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let preview_text = if item.raw_text.trim().is_empty() {
+                            "(Tidak ada teks terbaca)"
+                        } else {
+                            item.raw_text.as_str()
+                        };
+                        egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut preview_text.to_string())
+                                        .font(mono_font(11.0))
+                                        .desired_width(f32::INFINITY)
+                                        .interactive(false),
+                                );
+                            });
+                    });
+                ui.add_space(12.0);
             });
-            ui.add_space(6.0);
-            let mali_btn_label = if mali_push_busy {
-                "Mengirim ke Mali\u{2026}"
-            } else {
-                "Kirim ke Mali"
-            };
-            if UxButton::secondary(mali_btn_label)
-                .icon(UxIcon::CloudSync)
-                .busy(mali_push_busy)
-                .enabled(!mali_push_busy)
-                .min_size(Vec2::new(full_w, 30.0))
-                .corner_radius(9)
-                .show(ui, t)
-                .on_hover_text("Kirim dokumen RM ini ke pembukuan Mali (Fiş / Draft Fiş)")
-                .clicked()
-            {
-                push_mali_this = true;
-            }
-
-            ui.add_space(12.0);
-            egui::CollapsingHeader::new(t.semibold("Teks Terbaca", 12.0, t.ink_2))
-                .default_open(false)
-                .show(ui, |ui| {
-                    let preview_text = if item.raw_text.trim().is_empty() {
-                        "(Tidak ada teks terbaca)"
-                    } else {
-                        item.raw_text.as_str()
-                    };
-                    egui::ScrollArea::vertical()
-                        .max_height(160.0)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut preview_text.to_string())
-                                    .font(mono_font(11.0))
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
-                            );
-                        });
-                });
-        });
 
         if let Some(next_id) = nav_target_id {
             self.selected_item_id = Some(next_id);
@@ -5229,225 +5305,218 @@ impl ResitRapihApp {
         paint_hairline(ui, t.line);
         ui.add_space(8.0);
 
-        // 7-Layer WhatsApp Anti-Ban Engine Configuration Card
-        egui::Frame::new()
-            .fill(t.surface_2)
-            .stroke(Stroke::new(1.0_f32, t.line))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    paint_icon(ui.painter(), ic_r, UxIcon::Shield, t.accent);
-                    ui.label(t.semibold("Proteksi Anti-Ban WhatsApp (7 Lapis)", 13.0, t.ink));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ux_status_pill(
-                            ui,
-                            self.config.waha.anti_ban.preset.label(),
-                            t.mint_fg,
-                            t.mint_bg,
-                            t.mint_dot,
-                            t,
-                        );
-                    });
-                });
-                ui.add_space(4.0);
-                ui.label(regular(
-                    "Menjaga nomor WhatsApp tetap aman dari pembatasan otomatis saat mengirim banyak resit ke Guru.",
-                    11.2,
-                    t.ink_2,
-                ));
-                ui.add_space(7.0);
+        // 7-Layer WhatsApp Anti-Ban Engine Configuration (flat on modal surface, max 2 nesting levels)
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            paint_icon(ui.painter(), ic_r, UxIcon::Shield, t.accent);
+            ui.label(t.semibold("Proteksi Anti-Ban WhatsApp (7 Lapis)", 13.0, t.ink));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ux_status_pill(
+                    ui,
+                    self.config.waha.anti_ban.preset.label(),
+                    t.mint_fg,
+                    t.mint_bg,
+                    t.mint_dot,
+                    t,
+                );
+            });
+        });
+        ui.add_space(4.0);
+        ui.label(regular(
+            "Menjaga nomor WhatsApp tetap aman dari pembatasan otomatis saat mengirim banyak resit ke Guru.",
+            11.2,
+            t.ink_2,
+        ));
+        ui.add_space(7.0);
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(12.0, 5.0);
-                    for preset in [
-                        AntiBanPreset::StandardSafe,
-                        AntiBanPreset::StrictWarmup,
-                        AntiBanPreset::Custom,
-                    ] {
-                        if ux_radio(
-                            ui,
-                            self.config.waha.anti_ban.preset == preset,
-                            preset.label(),
-                            t,
-                            rm,
-                        )
-                        .clicked()
-                        {
-                            self.config.waha.anti_ban.apply_preset(preset);
-                            *should_save = true;
-                        }
-                    }
-                });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(12.0, 5.0);
+            for preset in [
+                AntiBanPreset::StandardSafe,
+                AntiBanPreset::StrictWarmup,
+                AntiBanPreset::Custom,
+            ] {
+                if ux_radio(
+                    ui,
+                    self.config.waha.anti_ban.preset == preset,
+                    preset.label(),
+                    t,
+                    rm,
+                )
+                .clicked()
+                {
+                    self.config.waha.anti_ban.apply_preset(preset);
+                    *should_save = true;
+                }
+            }
+        });
 
-                ui.add_space(7.0);
-                let ab = &mut self.config.waha.anti_ban;
-                ui.columns(2, |cols| {
-                    if ux_switch(
-                        &mut cols[0],
-                        &mut ab.verify_contact_exists,
-                        "1. Cek nomor terdaftar (check-exists)",
-                        true,
-                        t,
-                        rm,
-                    )
-                    .changed()
-                    {
-                        *should_save = true;
-                    }
-                    cols[0].add_space(4.0);
-                    if ux_switch(
-                        &mut cols[0],
-                        &mut ab.send_seen_and_typing,
-                        "2. Baca & ketik alami (sendSeen+Typing)",
-                        true,
-                        t,
-                        rm,
-                    )
-                    .changed()
-                    {
-                        self.config.waha.humanize_typing = ab.send_seen_and_typing;
-                        *should_save = true;
-                    }
-                    cols[0].add_space(4.0);
-                    if ux_switch(
-                        &mut cols[0],
-                        &mut ab.randomize_delays,
-                        "3. Jeda acak anti-burst antar resit",
-                        true,
-                        t,
-                        rm,
-                    )
-                    .changed()
-                    {
-                        *should_save = true;
-                    }
-                    cols[0].add_space(4.0);
-                    if ux_switch(
-                        &mut cols[0],
-                        &mut ab.enforce_rate_limits,
-                        "4. Batas aman per menit / jam / hari",
-                        true,
-                        t,
-                        rm,
-                    )
-                    .changed()
-                    {
-                        *should_save = true;
-                    }
+        ui.add_space(7.0);
+        let ab = &mut self.config.waha.anti_ban;
+        ui.columns(2, |cols| {
+            if ux_switch(
+                &mut cols[0],
+                &mut ab.verify_contact_exists,
+                "1. Cek nomor terdaftar (check-exists)",
+                true,
+                t,
+                rm,
+            )
+            .changed()
+            {
+                *should_save = true;
+            }
+            cols[0].add_space(4.0);
+            if ux_switch(
+                &mut cols[0],
+                &mut ab.send_seen_and_typing,
+                "2. Baca & ketik alami (sendSeen+Typing)",
+                true,
+                t,
+                rm,
+            )
+            .changed()
+            {
+                self.config.waha.humanize_typing = ab.send_seen_and_typing;
+                *should_save = true;
+            }
+            cols[0].add_space(4.0);
+            if ux_switch(
+                &mut cols[0],
+                &mut ab.randomize_delays,
+                "3. Jeda acak anti-burst antar resit",
+                true,
+                t,
+                rm,
+            )
+            .changed()
+            {
+                *should_save = true;
+            }
+            cols[0].add_space(4.0);
+            if ux_switch(
+                &mut cols[0],
+                &mut ab.enforce_rate_limits,
+                "4. Batas aman per menit / jam / hari",
+                true,
+                t,
+                rm,
+            )
+            .changed()
+            {
+                *should_save = true;
+            }
 
-                    if ux_switch(
-                        &mut cols[1],
-                        &mut ab.vary_greeting_closing,
-                        "5. Variasi salam & penutup alami",
-                        true,
-                        t,
-                        rm,
-                    )
-                    .changed()
-                    {
-                        *should_save = true;
-                    }
-                    cols[1].add_space(4.0);
-                    if ux_switch(
-                        &mut cols[1],
-                        &mut ab.prevent_duplicate_send,
-                        "6. Cegah kirim ganda (10 menit)",
-                        true,
-                        t,
-                        rm,
-                    )
-                    .changed()
-                    {
-                        *should_save = true;
-                    }
-                    cols[1].add_space(4.0);
-                    if ux_switch(
-                        &mut cols[1],
-                        &mut ab.circuit_breaker_enabled,
-                        "7. Circuit breaker (3x gagal -> jeda)",
-                        true,
-                        t,
-                        rm,
-                    )
-                    .changed()
-                    {
-                        *should_save = true;
-                    }
-                    cols[1].add_space(4.0);
-                    if ux_switch(
-                        &mut cols[1],
-                        &mut ab.sanitize_urls_anti_spam,
-                        "Saring tautan http:// anti-spam",
-                        true,
-                        t,
-                        rm,
-                    )
-                    .changed()
-                    {
-                        *should_save = true;
-                    }
-                });
+            if ux_switch(
+                &mut cols[1],
+                &mut ab.vary_greeting_closing,
+                "5. Variasi salam & penutup alami",
+                true,
+                t,
+                rm,
+            )
+            .changed()
+            {
+                *should_save = true;
+            }
+            cols[1].add_space(4.0);
+            if ux_switch(
+                &mut cols[1],
+                &mut ab.prevent_duplicate_send,
+                "6. Cegah kirim ganda (10 menit)",
+                true,
+                t,
+                rm,
+            )
+            .changed()
+            {
+                *should_save = true;
+            }
+            cols[1].add_space(4.0);
+            if ux_switch(
+                &mut cols[1],
+                &mut ab.circuit_breaker_enabled,
+                "7. Circuit breaker (3x gagal -> jeda)",
+                true,
+                t,
+                rm,
+            )
+            .changed()
+            {
+                *should_save = true;
+            }
+            cols[1].add_space(4.0);
+            if ux_switch(
+                &mut cols[1],
+                &mut ab.sanitize_urls_anti_spam,
+                "Saring tautan http:// anti-spam",
+                true,
+                t,
+                rm,
+            )
+            .changed()
+            {
+                *should_save = true;
+            }
+        });
 
-                ui.add_space(7.0);
-                if ab.preset == AntiBanPreset::Custom {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
-                        ui.label(regular("Maks/mnt:", 11.2, t.ink_2));
-                        if ui
-                            .add(egui::DragValue::new(&mut ab.max_per_minute).range(1..=30))
-                            .changed()
-                        {
-                            *should_save = true;
-                        }
-                        ui.label(regular("Maks/jam:", 11.2, t.ink_2));
-                        if ui
-                            .add(egui::DragValue::new(&mut ab.max_per_hour).range(1..=200))
-                            .changed()
-                        {
-                            *should_save = true;
-                        }
-                        ui.label(regular("Maks/hari:", 11.2, t.ink_2));
-                        if ui
-                            .add(egui::DragValue::new(&mut ab.max_per_day).range(5..=600))
-                            .changed()
-                        {
-                            *should_save = true;
-                        }
-                        ui.label(regular("Jeda beda chat (dtk):", 11.2, t.ink_2));
-                        if ui
-                            .add(egui::DragValue::new(&mut ab.diff_chat_min_secs).range(3..=60))
-                            .changed()
-                        {
-                            *should_save = true;
-                        }
-                        ui.label(regular("s/d", 11.2, t.ink_3));
-                        if ui
-                            .add(egui::DragValue::new(&mut ab.diff_chat_max_secs).range(5..=90))
-                            .changed()
-                        {
-                            *should_save = true;
-                        }
-                    });
-                } else {
-                    ui.label(mono(
-                        format!(
-                            "Batas aktif: {}/mnt · {}/jam · {}/hari · Jeda chat sama {}-{} dtk · Beda chat {}-{} dtk",
-                            ab.max_per_minute,
-                            ab.max_per_hour,
-                            ab.max_per_day,
-                            ab.same_chat_min_secs,
-                            ab.same_chat_max_secs,
-                            ab.diff_chat_min_secs,
-                            ab.diff_chat_max_secs
-                        ),
-                        10.8,
-                        t.ink_2,
-                    ));
+        ui.add_space(7.0);
+        if ab.preset == AntiBanPreset::Custom {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                ui.label(regular("Maks/mnt:", 11.2, t.ink_2));
+                if ui
+                    .add(egui::DragValue::new(&mut ab.max_per_minute).range(1..=30))
+                    .changed()
+                {
+                    *should_save = true;
+                }
+                ui.label(regular("Maks/jam:", 11.2, t.ink_2));
+                if ui
+                    .add(egui::DragValue::new(&mut ab.max_per_hour).range(1..=200))
+                    .changed()
+                {
+                    *should_save = true;
+                }
+                ui.label(regular("Maks/hari:", 11.2, t.ink_2));
+                if ui
+                    .add(egui::DragValue::new(&mut ab.max_per_day).range(5..=600))
+                    .changed()
+                {
+                    *should_save = true;
+                }
+                ui.label(regular("Jeda beda chat (dtk):", 11.2, t.ink_2));
+                if ui
+                    .add(egui::DragValue::new(&mut ab.diff_chat_min_secs).range(3..=60))
+                    .changed()
+                {
+                    *should_save = true;
+                }
+                ui.label(regular("s/d", 11.2, t.ink_3));
+                if ui
+                    .add(egui::DragValue::new(&mut ab.diff_chat_max_secs).range(5..=90))
+                    .changed()
+                {
+                    *should_save = true;
                 }
             });
+        } else {
+            ui.label(mono(
+                format!(
+                    "Batas aktif: {}/mnt · {}/jam · {}/hari · Jeda chat sama {}-{} dtk · Beda chat {}-{} dtk",
+                    ab.max_per_minute,
+                    ab.max_per_hour,
+                    ab.max_per_day,
+                    ab.same_chat_min_secs,
+                    ab.same_chat_max_secs,
+                    ab.diff_chat_min_secs,
+                    ab.diff_chat_max_secs
+                ),
+                10.8,
+                t.ink_2,
+            ));
+        }
 
         ui.add_space(12.0);
         paint_hairline(ui, t.line);
@@ -5961,412 +6030,370 @@ impl ResitRapihApp {
         let rm = self.config.reduced_motion;
         let mali_busy = matches!(self.mali_state, MaliStatusState::Working(_));
 
-        // Card 1: Koneksi Server Mali
-        egui::Frame::new()
-            .fill(t.surface_2)
-            .stroke(Stroke::new(1.0_f32, t.line))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    paint_icon(ui.painter(), ic_r, UxIcon::CloudSync, t.accent);
-                    ui.label(t.semibold(
-                        "Koneksi Server Mali (mali.makeapp.biz.id)",
-                        13.0,
-                        t.ink,
-                    ));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ready = self.config.mali.enabled
-                            && !self.config.mali.api_token.trim().is_empty();
-                        if ready {
-                            ux_status_pill(ui, "Aktif", t.mint_fg, t.mint_bg, t.mint_dot, t);
-                        } else {
-                            ux_status_pill(ui, "Nonaktif", t.info_fg, t.info_bg, t.info_dot, t);
-                        }
-                    });
-                });
+        // Section 1: Koneksi Server Mali (flat on modal surface, max 2 nesting levels)
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            paint_icon(ui.painter(), ic_r, UxIcon::CloudSync, t.accent);
+            ui.label(t.semibold("Koneksi Server Mali (mali.makeapp.biz.id)", 13.0, t.ink));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ready =
+                    self.config.mali.enabled && !self.config.mali.api_token.trim().is_empty();
+                if ready {
+                    ux_status_pill(ui, "Aktif", t.mint_fg, t.mint_bg, t.mint_dot, t);
+                } else {
+                    ux_status_pill(ui, "Nonaktif", t.info_fg, t.info_bg, t.info_dot, t);
+                }
+            });
+        });
 
-                ui.add_space(8.0);
-                if ux_switch(
-                    ui,
-                    &mut self.config.mali.enabled,
-                    "Aktifkan Integrasi Akuntansi Mali",
-                    true,
-                    t,
-                    rm,
-                )
-                .changed()
+        ui.add_space(6.0);
+        if ux_switch(
+            ui,
+            &mut self.config.mali.enabled,
+            "Aktifkan Integrasi Akuntansi Mali",
+            true,
+            t,
+            rm,
+        )
+        .changed()
+        {
+            *should_save = true;
+        }
+
+        ui.add_space(6.0);
+        egui::Grid::new("mali_settings_grid")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(regular("URL Server Mali:", 12.2, t.ink_2));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.config.mali.base_url)
+                            .font(mono_font(12.0))
+                            .desired_width(430.0)
+                            .hint_text(DEFAULT_MALI_BASE_URL),
+                    )
+                    .changed()
                 {
                     *should_save = true;
                 }
+                ui.end_row();
 
-                ui.add_space(8.0);
-                egui::Grid::new("mali_settings_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label(regular("URL Server Mali:", 12.2, t.ink_2));
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.config.mali.base_url)
-                                    .font(mono_font(12.0))
-                                    .desired_width(430.0)
-                                    .hint_text(DEFAULT_MALI_BASE_URL),
-                            )
-                            .changed()
-                        {
-                            *should_save = true;
-                        }
-                        ui.end_row();
-
-                        ui.label(regular("Token API Scoped:", 12.2, t.ink_2));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut self.config.mali.api_token)
-                                        .password(!self.show_mali_token)
-                                        .font(mono_font(12.0))
-                                        .desired_width(394.0)
-                                        .hint_text("mali_rr_..."),
-                                )
-                                .changed()
-                            {
-                                *should_save = true;
-                            }
-                            let eye_ic = if self.show_mali_token {
-                                UxIcon::EyeOff
-                            } else {
-                                UxIcon::Eye
-                            };
-                            let tip = if self.show_mali_token {
-                                "Sembunyikan Token API Mali"
-                            } else {
-                                "Lihat Token API Mali"
-                            };
-                            if ux_icon_button(ui, eye_ic, 28.0, true, tip, t).clicked() {
-                                self.show_mali_token = !self.show_mali_token;
-                            }
-                        });
-                        ui.end_row();
-                    });
-
-                ui.add_space(4.0);
-                ui.label(regular(
-                    "Buat token di halaman Profil & Keamanan pada web Mali, lalu tempel di sini.",
-                    11.2,
-                    t.ink_3,
-                ));
-
-                ui.add_space(10.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                    if UxButton::secondary("Tes Koneksi")
-                        .icon(UxIcon::Refresh)
-                        .busy(mali_busy)
-                        .enabled(!mali_busy)
-                        .min_size(Vec2::new(132.0, 32.0))
-                        .corner_radius(9)
-                        .show(ui, t)
-                        .clicked()
-                    {
-                        *should_save = true;
-                        *trigger_mali_ping = true;
-                    }
-                    if UxButton::primary("Sinkron Data dari Mali")
-                        .icon(UxIcon::CloudSync)
-                        .busy(mali_busy)
-                        .enabled(!mali_busy)
-                        .min_size(Vec2::new(192.0, 32.0))
-                        .corner_radius(9)
-                        .show(ui, t)
-                        .on_hover_text(
-                            "Tarik daftar murid aktif, guru, alias wali, dan akun kas/bank dari Mali",
+                ui.label(regular("Token API Scoped:", 12.2, t.ink_2));
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.config.mali.api_token)
+                                .password(!self.show_mali_token)
+                                .font(mono_font(12.0))
+                                .desired_width(394.0)
+                                .hint_text("mali_rr_..."),
                         )
-                        .clicked()
+                        .changed()
                     {
                         *should_save = true;
-                        *trigger_mali_bootstrap = true;
+                    }
+                    let eye_ic = if self.show_mali_token {
+                        UxIcon::EyeOff
+                    } else {
+                        UxIcon::Eye
+                    };
+                    let tip = if self.show_mali_token {
+                        "Sembunyikan Token API Mali"
+                    } else {
+                        "Lihat Token API Mali"
+                    };
+                    if ux_icon_button(ui, eye_ic, 28.0, true, tip, t).clicked() {
+                        self.show_mali_token = !self.show_mali_token;
                     }
                 });
-
-                match &self.mali_state {
-                    MaliStatusState::Idle => {}
-                    MaliStatusState::Working(msg) => {
-                        ui.add_space(8.0);
-                        ui.label(regular(msg, 11.8, t.accent));
-                    }
-                    MaliStatusState::Ok(msg) => {
-                        ui.add_space(8.0);
-                        egui::Frame::new()
-                            .fill(t.mint_bg)
-                            .corner_radius(CornerRadius::same(9))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let (ic_r, _) = ui
-                                        .allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                    paint_icon(ui.painter(), ic_r, UxIcon::Check, t.mint_fg);
-                                    ui.label(t.semibold(msg, 11.5, t.mint_fg));
-                                });
-                            });
-                    }
-                    MaliStatusState::Err(err) => {
-                        ui.add_space(8.0);
-                        egui::Frame::new()
-                            .fill(t.danger_bg)
-                            .corner_radius(CornerRadius::same(9))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let (ic_r, _) = ui
-                                        .allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                    paint_icon(
-                                        ui.painter(),
-                                        ic_r,
-                                        UxIcon::AlertCircle,
-                                        t.danger_fg,
-                                    );
-                                    ui.label(t.semibold(err, 11.5, t.danger_fg));
-                                });
-                            });
-                    }
-                }
-
-                if !self.config.mali.last_sync_summary.is_empty()
-                    || !self.config.mali.cached_students.is_empty()
-                    || !self.config.mali.cached_cash_accounts.is_empty()
-                {
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-                        if !self.config.mali.last_sync_summary.is_empty() {
-                            ui.label(regular(
-                                &self.config.mali.last_sync_summary,
-                                11.2,
-                                t.ink_2,
-                            ));
-                        }
-                        ux_status_pill(
-                            ui,
-                            &format!("{} Murid", self.config.mali.cached_students.len()),
-                            t.mint_fg,
-                            t.mint_bg,
-                            t.mint_dot,
-                            t,
-                        );
-                        ux_status_pill(
-                            ui,
-                            &format!("{} Guru", self.config.teachers.len()),
-                            t.info_fg,
-                            t.info_bg,
-                            t.info_dot,
-                            t,
-                        );
-                        ux_status_pill(
-                            ui,
-                            &format!(
-                                "{} Akun Kas/Bank",
-                                self.config.mali.cached_cash_accounts.len()
-                            ),
-                            t.info_fg,
-                            t.info_bg,
-                            t.info_dot,
-                            t,
-                        );
-                    });
-                }
+                ui.end_row();
             });
 
+        ui.add_space(4.0);
+        ui.label(regular(
+            "Buat token di halaman Profil & Keamanan pada web Mali, lalu tempel di sini.",
+            11.2,
+            t.ink_3,
+        ));
+
         ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            if UxButton::secondary("Tes Koneksi")
+                .icon(UxIcon::Refresh)
+                .busy(mali_busy)
+                .enabled(!mali_busy)
+                .min_size(Vec2::new(132.0, 32.0))
+                .corner_radius(9)
+                .show(ui, t)
+                .clicked()
+            {
+                *should_save = true;
+                *trigger_mali_ping = true;
+            }
+            if UxButton::primary("Sinkron Data dari Mali")
+                .icon(UxIcon::CloudSync)
+                .busy(mali_busy)
+                .enabled(!mali_busy)
+                .min_size(Vec2::new(192.0, 32.0))
+                .corner_radius(9)
+                .show(ui, t)
+                .on_hover_text(
+                    "Tarik daftar murid aktif, guru, alias wali, dan akun kas/bank dari Mali",
+                )
+                .clicked()
+            {
+                *should_save = true;
+                *trigger_mali_bootstrap = true;
+            }
+        });
 
-        // Card 2: Aturan Pembukuan Fiş & Pengiriman WAHA Terpusat
-        egui::Frame::new()
-            .fill(t.surface_2)
-            .stroke(Stroke::new(1.0_f32, t.line))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(t.semibold(
-                    "Aturan Pembukuan Fiş & Koordinasi WhatsApp Guru",
-                    13.0,
-                    t.ink,
-                ));
-                ui.add_space(6.0);
-
+        match &self.mali_state {
+            MaliStatusState::Idle => {}
+            MaliStatusState::Working(msg) => {
+                ui.add_space(8.0);
+                ui.label(regular(msg, 11.8, t.accent));
+            }
+            MaliStatusState::Ok(msg) => {
+                ui.add_space(8.0);
                 egui::Frame::new()
-                    .fill(t.info_bg)
+                    .fill(t.mint_bg)
                     .corner_radius(CornerRadius::same(9))
-                    .inner_margin(Margin::symmetric(10, 7))
+                    .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let (ic_r, _) =
-                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            paint_icon(ui.painter(), ic_r, UxIcon::Info, t.info_fg);
-                            ui.label(regular(
-                                "Hanya dokumen bermata uang RM (Ringgit Malaysia) yang dikirim ke pembukuan Mali. Dokumen Rp / mata uang lain tetap dirapikan secara lokal.",
-                                11.4,
-                                t.info_fg,
-                            ));
+                                ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                            paint_icon(ui.painter(), ic_r, UxIcon::Check, t.mint_fg);
+                            ui.label(t.semibold(msg, 11.5, t.mint_fg));
                         });
                     });
-
+            }
+            MaliStatusState::Err(err) => {
                 ui.add_space(8.0);
-                if ux_switch(
+                egui::Frame::new()
+                    .fill(t.danger_bg)
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (ic_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                            paint_icon(ui.painter(), ic_r, UxIcon::AlertCircle, t.danger_fg);
+                            ui.label(t.semibold(err, 11.5, t.danger_fg));
+                        });
+                    });
+            }
+        }
+
+        if !self.config.mali.last_sync_summary.is_empty()
+            || !self.config.mali.cached_students.is_empty()
+            || !self.config.mali.cached_cash_accounts.is_empty()
+        {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                if !self.config.mali.last_sync_summary.is_empty() {
+                    ui.label(regular(&self.config.mali.last_sync_summary, 11.2, t.ink_2));
+                }
+                ux_status_pill(
                     ui,
-                    &mut self.config.mali.auto_push_after_rename,
-                    "Otomatis kirim ke Mali setelah Rename berhasil",
-                    true,
+                    &format!("{} Murid", self.config.mali.cached_students.len()),
+                    t.mint_fg,
+                    t.mint_bg,
+                    t.mint_dot,
                     t,
-                    rm,
-                )
-                .changed()
-                {
-                    *should_save = true;
-                }
-                ui.add_space(5.0);
-                if ux_switch(
+                );
+                ux_status_pill(
                     ui,
-                    &mut self.config.mali.push_bills_as_draft,
-                    "Kirim juga tagihan umum RM (Listrik, Internet, Belanja) sebagai Draft Fiş",
-                    true,
+                    &format!("{} Guru", self.config.teachers.len()),
+                    t.info_fg,
+                    t.info_bg,
+                    t.info_dot,
                     t,
-                    rm,
-                )
-                .changed()
-                {
-                    *should_save = true;
-                }
-                ui.add_space(5.0);
-                if ux_switch(
+                );
+                ux_status_pill(
                     ui,
-                    &mut self.config.mali.backup_gdrive,
-                    "Cadangkan juga ke Google Drive Mali jika terhubung",
-                    true,
+                    &format!(
+                        "{} Akun Kas/Bank",
+                        self.config.mali.cached_cash_accounts.len()
+                    ),
+                    t.info_fg,
+                    t.info_bg,
+                    t.info_dot,
                     t,
-                    rm,
-                )
-                .changed()
-                {
-                    *should_save = true;
-                }
-
-                ui.add_space(10.0);
-                paint_hairline(ui, t.line);
-                ui.add_space(8.0);
-
-                ui.label(t.semibold("Mode Pencatatan Yuran Murid", 12.2, t.ink));
-                ui.add_space(4.0);
-                for mode in [MaliPostMode::CreateFis, MaliPostMode::DraftOnly] {
-                    if ux_radio(
-                        ui,
-                        self.config.mali.post_mode == mode,
-                        mode.label(),
-                        t,
-                        rm,
-                    )
-                    .clicked()
-                    {
-                        self.config.mali.post_mode = mode;
-                        *should_save = true;
-                    }
-                    ui.add_space(2.0);
-                }
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.label(t.semibold("Akun Kas / Bank Default:", 12.2, t.ink));
-                    if self.config.mali.cached_cash_accounts.is_empty() {
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(
-                                    &mut self.config.mali.default_cash_code,
-                                )
-                                .font(mono_font(12.0))
-                                .desired_width(180.0)
-                                .hint_text("Contoh: 102.01.01"),
-                            )
-                            .changed()
-                        {
-                            *should_save = true;
-                        }
-                    } else {
-                        let selected_label = self
-                            .config
-                            .mali
-                            .cached_cash_accounts
-                            .iter()
-                            .find(|a| a.code == self.config.mali.default_cash_code)
-                            .map(|a| format!("{} - {}", a.code, a.name))
-                            .unwrap_or_else(|| {
-                                if self.config.mali.default_cash_code.trim().is_empty() {
-                                    "Pilih akun kas / bank\u{2026}".to_string()
-                                } else {
-                                    self.config.mali.default_cash_code.clone()
-                                }
-                            });
-                        let accounts_snapshot = self.config.mali.cached_cash_accounts.clone();
-                        egui::ComboBox::from_id_salt("mali_default_cash_combo")
-                            .selected_text(mono(&selected_label, 11.8, t.ink))
-                            .width(320.0)
-                            .show_ui(ui, |ui| {
-                                for acc in &accounts_snapshot {
-                                    let opt_label = format!("{} - {}", acc.code, acc.name);
-                                    if ui
-                                        .selectable_label(
-                                            self.config.mali.default_cash_code == acc.code,
-                                            opt_label,
-                                        )
-                                        .clicked()
-                                    {
-                                        self.config.mali.default_cash_code = acc.code.clone();
-                                        *should_save = true;
-                                    }
-                                }
-                            });
-                    }
-                });
-
-                ui.add_space(10.0);
-                paint_hairline(ui, t.line);
-                ui.add_space(8.0);
-
-                ui.label(t.semibold(
-                    "Koordinasi WhatsApp Guru (Anti Kirim Ganda)",
-                    12.2,
-                    t.ink,
-                ));
-                ui.add_space(4.0);
-                for wa_mode in [
-                    MaliWaMode::ViaMaliServer,
-                    MaliWaMode::ViaLocalWaha,
-                    MaliWaMode::Disabled,
-                ] {
-                    if ux_radio(
-                        ui,
-                        self.config.mali.wa_mode == wa_mode,
-                        wa_mode.label(),
-                        t,
-                        rm,
-                    )
-                    .clicked()
-                    {
-                        self.config.mali.wa_mode = wa_mode;
-                        *should_save = true;
-                    }
-                    ui.add_space(2.0);
-                }
+                );
             });
+        }
+
+        ui.add_space(9.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(8.0);
+
+        // Section 2: Aturan Pembukuan Fiş & Pengiriman WAHA Terpusat
+        ui.label(t.semibold(
+            "Aturan Pembukuan Fiş & Koordinasi WhatsApp Guru",
+            13.0,
+            t.ink,
+        ));
+        ui.add_space(5.0);
+
+        egui::Frame::new()
+            .fill(t.info_bg)
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    paint_icon(ui.painter(), ic_r, UxIcon::Info, t.info_fg);
+                    ui.label(regular(
+                        "Hanya dokumen bermata uang RM (Ringgit Malaysia) yang dikirim ke pembukuan Mali. Dokumen Rp / mata uang lain tetap dirapikan secara lokal.",
+                        11.4,
+                        t.info_fg,
+                    ));
+                });
+            });
+
+        ui.add_space(6.0);
+        if ux_switch(
+            ui,
+            &mut self.config.mali.auto_push_after_rename,
+            "Otomatis kirim ke Mali setelah Rename berhasil",
+            true,
+            t,
+            rm,
+        )
+        .changed()
+        {
+            *should_save = true;
+        }
+        ui.add_space(4.0);
+        if ux_switch(
+            ui,
+            &mut self.config.mali.push_bills_as_draft,
+            "Kirim juga tagihan umum RM (Listrik, Internet, Belanja) sebagai Draft Fiş",
+            true,
+            t,
+            rm,
+        )
+        .changed()
+        {
+            *should_save = true;
+        }
+        ui.add_space(4.0);
+        if ux_switch(
+            ui,
+            &mut self.config.mali.backup_gdrive,
+            "Cadangkan juga ke Google Drive Mali jika terhubung",
+            true,
+            t,
+            rm,
+        )
+        .changed()
+        {
+            *should_save = true;
+        }
+
+        ui.add_space(10.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(8.0);
+
+        ui.label(t.semibold("Mode Pencatatan Yuran Murid", 12.2, t.ink));
+        ui.add_space(4.0);
+        for mode in [MaliPostMode::CreateFis, MaliPostMode::DraftOnly] {
+            if ux_radio(ui, self.config.mali.post_mode == mode, mode.label(), t, rm).clicked() {
+                self.config.mali.post_mode = mode;
+                *should_save = true;
+            }
+            ui.add_space(2.0);
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(t.semibold("Akun Kas / Bank Default:", 12.2, t.ink));
+            if self.config.mali.cached_cash_accounts.is_empty() {
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.config.mali.default_cash_code)
+                            .font(mono_font(12.0))
+                            .desired_width(180.0)
+                            .hint_text("Contoh: 102.01.01"),
+                    )
+                    .changed()
+                {
+                    *should_save = true;
+                }
+            } else {
+                let selected_label = self
+                    .config
+                    .mali
+                    .cached_cash_accounts
+                    .iter()
+                    .find(|a| a.code == self.config.mali.default_cash_code)
+                    .map(|a| format!("{} - {}", a.code, a.name))
+                    .unwrap_or_else(|| {
+                        if self.config.mali.default_cash_code.trim().is_empty() {
+                            "Pilih akun kas / bank\u{2026}".to_string()
+                        } else {
+                            self.config.mali.default_cash_code.clone()
+                        }
+                    });
+                let accounts_snapshot = self.config.mali.cached_cash_accounts.clone();
+                egui::ComboBox::from_id_salt("mali_default_cash_combo")
+                    .selected_text(mono(&selected_label, 11.8, t.ink))
+                    .width(320.0)
+                    .show_ui(ui, |ui| {
+                        for acc in &accounts_snapshot {
+                            let opt_label = format!("{} - {}", acc.code, acc.name);
+                            if ui
+                                .selectable_label(
+                                    self.config.mali.default_cash_code == acc.code,
+                                    opt_label,
+                                )
+                                .clicked()
+                            {
+                                self.config.mali.default_cash_code = acc.code.clone();
+                                *should_save = true;
+                            }
+                        }
+                    });
+            }
+        });
+
+        ui.add_space(10.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(8.0);
+
+        ui.label(t.semibold("Koordinasi WhatsApp Guru (Anti Kirim Ganda)", 12.2, t.ink));
+        ui.add_space(4.0);
+        for wa_mode in [
+            MaliWaMode::ViaMaliServer,
+            MaliWaMode::ViaLocalWaha,
+            MaliWaMode::Disabled,
+        ] {
+            if ux_radio(
+                ui,
+                self.config.mali.wa_mode == wa_mode,
+                wa_mode.label(),
+                t,
+                rm,
+            )
+            .clicked()
+            {
+                self.config.mali.wa_mode = wa_mode;
+                *should_save = true;
+            }
+            ui.add_space(2.0);
+        }
     }
 
     fn render_waha_send_modal(&mut self, ctx: &egui::Context, t: &UxTokens) {
@@ -7043,6 +7070,62 @@ fn paint_preset_pill(
         fg,
     );
     resp
+}
+
+pub fn middle_truncate(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    if max_chars == 1 {
+        return "\u{2026}".to_string();
+    }
+    let budget = max_chars - 1;
+    let head_len = (budget * 55 / 100).max(1).min(budget);
+    let tail_len = budget.saturating_sub(head_len);
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text.chars().skip(total.saturating_sub(tail_len)).collect();
+    format!("{head}\u{2026}{tail}")
+}
+
+fn fit_middle_truncate(
+    painter: &egui::Painter,
+    text: &str,
+    font: &egui::FontId,
+    max_width: f32,
+) -> String {
+    if painter
+        .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+        .size()
+        .x
+        <= max_width
+    {
+        return text.to_string();
+    }
+    let total = text.chars().count();
+    let mut lo = 3usize;
+    let mut hi = total;
+    let mut best = middle_truncate(text, lo);
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let cand = middle_truncate(text, mid);
+        let w = painter
+            .layout_no_wrap(cand.clone(), font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        if w <= max_width {
+            best = cand;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
 }
 
 fn folder_badge_name(path: &Path, max_chars: usize) -> String {

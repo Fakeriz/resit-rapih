@@ -25,13 +25,13 @@ static INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.otf"
 static INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.otf");
 static JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
 
-const AVATAR_COLORS: [Color32; 6] = [
-    Color32::from_rgb(0x7C, 0x6C, 0xF2),
-    Color32::from_rgb(0x2F, 0x8F, 0xE0),
-    Color32::from_rgb(0xE0, 0x8A, 0x2F),
-    Color32::from_rgb(0x16, 0xA3, 0x7B),
-    Color32::from_rgb(0xEC, 0x48, 0x99),
-    Color32::from_rgb(0x0E, 0xA5, 0xE9),
+pub const AVATAR_COLORS: [Color32; 6] = [
+    Color32::from_rgb(0x15, 0x6F, 0x3D), // Forest Jade
+    Color32::from_rgb(0x1D, 0x4E, 0xD8), // Cobalt
+    Color32::from_rgb(0xB4, 0x53, 0x09), // Warm Ochre
+    Color32::from_rgb(0x0F, 0x76, 0x6E), // Deep Teal
+    Color32::from_rgb(0x9A, 0x34, 0x12), // Terracotta
+    Color32::from_rgb(0x33, 0x41, 0x55), // Slate Ink
 ];
 
 pub fn install_fonts(ctx: &egui::Context) {
@@ -1059,12 +1059,8 @@ pub fn ux_segmented_tabs(
         let lbl_galley = painter.layout_no_wrap(tab.label.to_string(), lbl_font, text_color);
 
         if let Some(count) = tab.count {
-            let cnt_color = if is_active { t.accent } else { t.ink_2 };
-            let cnt_bg = if is_active {
-                t.accent_soft
-            } else {
-                t.surface_3
-            };
+            let cnt_color = if is_active { t.ink } else { t.ink_2 };
+            let cnt_bg = if is_active { t.surface_2 } else { t.surface_3 };
             let cnt_galley =
                 painter.layout_no_wrap(count.to_string(), t.semibold_font(10.5), cnt_color);
             let pill_w = (cnt_galley.size().x + 10.0).max(19.0);
@@ -1321,11 +1317,16 @@ pub fn ux_checkbox(
     };
 
     let base_bg = if t.is_dark { t.surface_2 } else { t.surface };
-    let mut fill = lerp_color(base_bg, t.accent, k);
-    let mut stroke_col = if *checked {
+    let ink_on_active = if t.is_dark {
+        Color32::from_rgb(0x0C, 0x0E, 0x13)
+    } else {
+        Color32::WHITE
+    };
+    let mut fill = lerp_color(base_bg, t.ink, k);
+    let mut stroke_col = if enabled && resp.hovered() {
         t.accent
-    } else if enabled && resp.hovered() {
-        t.ink_2
+    } else if *checked {
+        t.ink
     } else {
         t.line_2
     };
@@ -1349,9 +1350,9 @@ pub fn ux_checkbox(
 
     if k > 0.08 {
         let check_col = if enabled {
-            with_scaled_alpha(t.accent_ink, (k * 255.0) as u8)
+            with_scaled_alpha(ink_on_active, (k * 255.0) as u8)
         } else {
-            with_scaled_alpha(t.accent_ink, 130)
+            with_scaled_alpha(ink_on_active, 130)
         };
         paint_icon(painter, draw_rect.shrink(2.0), UxIcon::Check, check_col);
     }
@@ -1392,11 +1393,16 @@ pub fn ux_radio(
     let r = (circle_d * 0.5) * press_scale;
 
     let base_bg = if t.is_dark { t.surface_2 } else { t.surface };
-    let fill = lerp_color(base_bg, t.accent, k);
-    let border = if selected {
+    let ink_on_active = if t.is_dark {
+        Color32::from_rgb(0x0C, 0x0E, 0x13)
+    } else {
+        Color32::WHITE
+    };
+    let fill = lerp_color(base_bg, t.ink, k);
+    let border = if resp.hovered() {
         t.accent
-    } else if resp.hovered() {
-        t.ink_2
+    } else if selected {
+        t.ink
     } else {
         t.line_2
     };
@@ -1405,7 +1411,7 @@ pub fn ux_radio(
     painter.circle_filled(center, r, fill);
     painter.circle_stroke(center, r, Stroke::new(1.6_f32, border));
     if k > 0.05 {
-        painter.circle_filled(center, 4.0 * k * press_scale, t.accent_ink);
+        painter.circle_filled(center, 4.0 * k * press_scale, ink_on_active);
     }
     painter.galley(
         Pos2::new(
@@ -1471,17 +1477,35 @@ pub fn ux_switch(
         Pos2::new(rect.left(), rect.center().y - track_size.y * 0.5),
         track_size,
     );
-    let mut track_fill = lerp_color(t.surface_3, t.accent, k);
+    let (off_track, on_track, off_thumb, on_thumb, on_border) = if t.is_dark {
+        (
+            t.surface_2,
+            Color32::from_rgb(0x4E, 0x5B, 0x73),
+            Color32::from_rgb(0x94, 0xA3, 0xB8),
+            Color32::WHITE,
+            Color32::from_rgb(0x74, 0x84, 0x9E),
+        )
+    } else {
+        (t.surface_3, t.ink, Color32::WHITE, Color32::WHITE, t.ink)
+    };
+    let mut track_fill = lerp_color(off_track, on_track, k);
     if !enabled {
         track_fill = with_scaled_alpha(track_fill, 120);
     }
+    let track_border = if enabled && resp.hovered() {
+        t.accent
+    } else if *on {
+        on_border
+    } else {
+        t.line_2
+    };
 
     let painter = ui.painter();
     painter.rect_filled(track_rect, CornerRadius::same(11), track_fill);
     painter.rect_stroke(
         track_rect,
         CornerRadius::same(11),
-        Stroke::new(1.0_f32, if *on { t.accent } else { t.line }),
+        Stroke::new(1.0_f32, track_border),
         StrokeKind::Inside,
     );
 
@@ -1495,13 +1519,14 @@ pub fn ux_switch(
         Pos2::new(thumb_x, track_rect.center().y - thumb_h * 0.5),
         Vec2::new(thumb_w, thumb_h),
     );
+    let thumb_fill = lerp_color(off_thumb, on_thumb, k);
 
     painter.rect_filled(
         thumb_rect.translate(Vec2::new(0.0, 1.0)),
         CornerRadius::same(8),
         Color32::from_rgba_unmultiplied(0, 0, 0, 48),
     );
-    painter.rect_filled(thumb_rect, CornerRadius::same(8), Color32::WHITE);
+    painter.rect_filled(thumb_rect, CornerRadius::same(8), thumb_fill);
 
     if let Some(g) = galley {
         let col = if enabled { t.ink } else { t.ink_3 };
@@ -1526,10 +1551,10 @@ pub fn file_type_tag(filename: &str) -> (&'static str, Color32) {
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
-        "pdf" => ("PDF", Color32::from_rgb(0xE5, 0x48, 0x4D)),
-        "jpg" | "jpeg" => ("JPG", Color32::from_rgb(0x00, 0x90, 0xFF)),
-        "png" => ("PNG", Color32::from_rgb(0x8E, 0x4E, 0xC6)),
-        _ => ("DOC", Color32::from_rgb(0x6B, 0x72, 0x80)),
+        "pdf" => ("PDF", Color32::from_rgb(0xBE, 0x12, 0x3C)),
+        "jpg" | "jpeg" => ("JPG", Color32::from_rgb(0x1D, 0x4E, 0xD8)),
+        "png" => ("PNG", Color32::from_rgb(0x0F, 0x76, 0x6E)),
+        _ => ("DOC", Color32::from_rgb(0x47, 0x55, 0x69)),
     }
 }
 
@@ -1767,12 +1792,12 @@ pub fn ux_kv_tile(ui: &mut Ui, label: &str, value: &str, value_color: Color32, t
         .fill(t.surface_2)
         .stroke(Stroke::new(1.0_f32, t.line))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(t.semibold(label, 10.0, t.ink_3));
-            ui.add_space(2.0);
-            ui.label(t.semibold(value, 12.5, value_color));
+            ui.label(t.semibold(label, 9.8, t.ink_3));
+            ui.add_space(1.5);
+            ui.label(t.semibold(value, 12.2, value_color));
         });
 }
 

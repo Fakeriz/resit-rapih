@@ -1,4 +1,4 @@
-# ResitRapih (v1.4.0)
+# ResitRapih (v1.5.0)
 
 Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama file & folder arsipnya secara otomatis, mengekspor rekap Excel (`.xlsx`) & CSV, terhubung 2 arah dengan aplikasi pembukuan **Mali (`https://mali.makeapp.biz.id`)**, mengirim konfirmasi ke **Guru via WAHA (WhatsApp HTTP API)** dengan **Mesin Proteksi Anti-Ban 7 Lapis**, serta mendukung **Tema Kaca Transparan Blur (Windows 10/11 Native Acrylic/Mica)**.
 
@@ -28,7 +28,13 @@ Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk
 | --- |
 | ![Halaman Dropzone](docs/resit-rapih-empty.png) |
 
-## Fitur Utama (v1.4.0)
+## Fitur Utama (v1.5.0)
+
+- **Antarmuka Tenang & Tata Letak Rapi (`tasteskill 2.5.1`)**:
+  - **Baris Aturan Arsip 1 Baris & Editor Pola Terlipat**: Menampilkan sakelar `Kelompokkan Folder`, pemilih `Folder Utama`, dan pratinjau contoh jalur rapi dalam satu baris ringkas; klik **`Sesuaikan Pola`** untuk membuka editor pola nama file & subfolder dengan chip token yang membungkus otomatis tanpa terpotong di tepi kanan.
+  - **Tabel Antrean Dua Baris & Pemotongan Tengah (`middle_truncate`)**: Kolom `Tujuan / Nama Baru` menampilkan nama file baru di baris pertama dan subfolder arsip di baris kedua, serta mempertahankan awal tanggal dan akhiran nominal/ekstensi pada lebar layar sempit.
+  - **Disiplin Aksen Tenang & Hierarki Radius**: Warna aksen Forest Jade / Emerald dipusatkan pada identitas aplikasi, baris aktif yang sedang diperiksa, indikator koneksi, dan tombol aksi utama, sedangkan kotak centang, sakelar, radio, dan status `Siap` memakai tinta netral ber-kontras tinggi.
+  - **Struktur Modal Pengaturan 2 Tingkat**: Seluruh tab pengaturan (termasuk **Integrasi Mali** dan **WAHA & Guru**) dipisahkan dengan garis rambut tipis langsung pada permukaan modal tanpa kotak bersarang tiga lapis.
 
 - **Tema Kaca Transparan Blur (Kaca Es & Kaca Malam) dengan Native Windows 10/11 Acrylic/Mica**:
   - **4 Pilihan Tema**: `Kertas Struk (Terang)`, `Meja Malam (Gelap)`, **`Kaca Es (Terang Blur)`**, dan **`Kaca Malam (Gelap Blur)`**.

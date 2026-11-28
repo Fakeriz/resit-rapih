@@ -1,6 +1,6 @@
 [package]
 name = "resit-rapih"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "Lightweight Windows desktop GUI to auto-detect and rename PDF, JPG, and PNG bills and receipts."
 

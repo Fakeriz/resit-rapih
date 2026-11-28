@@ -2542,3 +2542,139 @@ fn headless_ui_renders_cleanly_in_light_blur_and_dark_blur_modes() {
         }
     }
 }
+
+#[test]
+fn middle_truncate_preserves_head_and_tail_safely_for_utf8() {
+    use resit_rapih::ui::middle_truncate;
+
+    assert_eq!(middle_truncate("short.pdf", 16), "short.pdf");
+    assert_eq!(middle_truncate("exact_ten!", 10), "exact_ten!");
+    assert_eq!(middle_truncate("anything", 0), "");
+    assert_eq!(middle_truncate("anything", 1), "\u{2026}");
+
+    let long = "2026-11-27_MadrasahAlHikmah_RM150.pdf";
+    let trunc = middle_truncate(long, 24);
+    assert_eq!(trunc.chars().count(), 24);
+    assert!(trunc.starts_with("2026-11-27"));
+    assert!(trunc.contains('\u{2026}'));
+    assert!(trunc.ends_with("RM150.pdf"));
+
+    // Multi-byte UTF-8 characters must never panic or split codepoints
+    let utf8 = "2026-11-27_Fiş_Şahin_Öztürk_RM150.pdf";
+    let utf8_trunc = middle_truncate(utf8, 22);
+    assert_eq!(utf8_trunc.chars().count(), 22);
+    assert!(utf8_trunc.starts_with("2026-11-27_"));
+    assert!(utf8_trunc.ends_with(".pdf"));
+}
+
+#[test]
+fn avatar_and_file_type_palettes_have_zero_violet_and_pass_wcag_aa() {
+    use eframe::egui::Color32;
+    use resit_rapih::lucian_ui::{contrast_ratio, file_type_tag, AVATAR_COLORS};
+
+    fn is_violet_or_pink(c: Color32) -> bool {
+        let r = c.r() as f32 / 255.0;
+        let g = c.g() as f32 / 255.0;
+        let b = c.b() as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        if delta < 0.08 {
+            return false;
+        }
+        let mut hue = if (max - r).abs() < f32::EPSILON {
+            60.0 * (((g - b) / delta) % 6.0)
+        } else if (max - g).abs() < f32::EPSILON {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        if hue < 0.0 {
+            hue += 360.0;
+        }
+        (255.0..=335.0).contains(&hue)
+    }
+
+    for c in AVATAR_COLORS {
+        assert!(
+            !is_violet_or_pink(c),
+            "AVATAR_COLORS must not contain violet/pink hue: {c:?}"
+        );
+        let ratio = contrast_ratio(Color32::WHITE, c);
+        assert!(
+            ratio >= 4.5,
+            "AVATAR_COLORS entry {c:?} has contrast {ratio:.2} < 4.5 against white"
+        );
+    }
+
+    for sample in ["a.pdf", "b.jpg", "c.jpeg", "d.png", "e.txt"] {
+        let (_lbl, c) = file_type_tag(sample);
+        assert!(
+            !is_violet_or_pink(c),
+            "file_type_tag({sample}) must not use violet/pink hue: {c:?}"
+        );
+        let ratio = contrast_ratio(Color32::WHITE, c);
+        assert!(
+            ratio >= 4.5,
+            "file_type_tag({sample}) color {c:?} has contrast {ratio:.2} < 4.5 against white"
+        );
+    }
+}
+
+#[test]
+fn headless_ui_template_editor_toggle_and_flat_settings_render_cleanly() {
+    let dir = tempdir().unwrap();
+    let cfg_path = dir.path().join("tasteskill_cfg.json");
+    let hist_path = dir.path().join("tasteskill_undo.json");
+
+    let mut app = ResitRapihApp::new_for_test(AppConfig::default(), cfg_path, hist_path);
+    assert!(!app.template_editor_open);
+
+    let ctx = egui::Context::default();
+    for (w, h) in [(960.0_f32, 600.0_f32), (1240.0, 760.0)] {
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(w, h),
+            )),
+            ..Default::default()
+        };
+
+        // Empty state with collapsed and expanded pattern editor
+        app.items.clear();
+        app.template_editor_open = false;
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+        app.template_editor_open = true;
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+
+        // Active queue with collapsed and expanded pattern editor + Inspector
+        app.push_test_item(
+            PathBuf::from("/tmp/IMG_20261127_091422.jpg"),
+            ParsedReceipt {
+                date: "2026-11-27".to_string(),
+                date_from_file_mtime: false,
+                vendor: "Indomaret".to_string(),
+                amount: "Rp125000".to_string(),
+                currency: "Rp".to_string(),
+                invoice: "INV-2711".to_string(),
+                category: "Belanja".to_string(),
+                is_student_fee: false,
+                student_name: String::new(),
+            },
+            "INDOMARET Rp 125.000".to_string(),
+        );
+        app.selected_item_id = Some(app.items[0].id);
+        app.template_editor_open = false;
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+        app.template_editor_open = true;
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+
+        // Flat settings tabs (WAHA & Mali)
+        app.settings_open = true;
+        app.settings_tab = SettingsTab::WahaAndTeachers;
+        let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+        app.settings_tab = SettingsTab::MaliIntegration;
+        let _ = ctx.run(raw_input, |ctx| app.render_ui(ctx));
+        app.settings_open = false;
+    }
+}
