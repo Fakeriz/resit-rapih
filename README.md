@@ -1,4 +1,4 @@
-# ResitRapih (v1.5.1)
+# ResitRapih (v1.5.2)
 
 Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama file & folder arsipnya secara otomatis, mengekspor rekap Excel (`.xlsx`) & CSV, terhubung 2 arah dengan aplikasi pembukuan **Mali (`https://mali.makeapp.biz.id`)**, mengirim konfirmasi ke **Guru via WAHA (WhatsApp HTTP API)** dengan **Mesin Proteksi Anti-Ban 7 Lapis**, serta mendukung **Tema Kaca Transparan Blur (Windows 10/11 Native Acrylic/Mica)**.
 
