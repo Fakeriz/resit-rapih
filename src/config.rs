@@ -10,6 +10,7 @@ pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/comple
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
 pub const DEFAULT_WAHA_SESSION: &str = "default";
 pub const DEFAULT_WAHA_CAPTION_TEMPLATE: &str = "Assalamualaikum {guru},\nBerikut konfirmasi resit yuran siswa:\nNama Siswa: {student}\nTanggal: {date}\nJumlah: {amount}\nNo. Resit: {invoice}\nFile: {filename}\nTerima kasih.";
+pub const DEFAULT_MALI_BASE_URL: &str = "https://mali.makeapp.biz.id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeMode {
@@ -202,6 +203,101 @@ pub struct GuardianMapping {
     pub class_or_note: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MaliPostMode {
+    #[default]
+    CreateFis,
+    DraftOnly,
+}
+
+impl MaliPostMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            MaliPostMode::CreateFis => "Buat Fiş Otomatis (Yuran Murid Teridentifikasi)",
+            MaliPostMode::DraftOnly => "Simpan sebagai Draft Fiş Saja",
+        }
+    }
+
+    pub fn api_value(self) -> &'static str {
+        match self {
+            MaliPostMode::CreateFis => "fis",
+            MaliPostMode::DraftOnly => "draft",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MaliWaMode {
+    #[default]
+    ViaMaliServer,
+    ViaLocalWaha,
+    Disabled,
+}
+
+impl MaliWaMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            MaliWaMode::ViaMaliServer => "Teruskan via Antrean Anti-Ban Server Mali (Rekomendasi)",
+            MaliWaMode::ViaLocalWaha => "Kirim via WAHA Lokal Desktop",
+            MaliWaMode::Disabled => "Jangan Kirim WA Otomatis saat Push ke Mali",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaliStudentCache {
+    pub id: i64,
+    pub name: String,
+    pub guardian: String,
+    pub teacher_id: Option<i64>,
+    pub monthly_fee_sen: i64,
+    pub egitim_fee_sen: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaliCashAccount {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaliConfig {
+    pub enabled: bool,
+    pub base_url: String,
+    pub api_token: String,
+    pub auto_push_after_rename: bool,
+    pub push_bills_as_draft: bool,
+    pub post_mode: MaliPostMode,
+    pub wa_mode: MaliWaMode,
+    pub default_cash_code: String,
+    pub backup_gdrive: bool,
+    pub last_sync_summary: String,
+    pub cached_students: Vec<MaliStudentCache>,
+    pub cached_cash_accounts: Vec<MaliCashAccount>,
+}
+
+impl Default for MaliConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: DEFAULT_MALI_BASE_URL.to_string(),
+            api_token: String::new(),
+            auto_push_after_rename: true,
+            push_bills_as_draft: true,
+            post_mode: MaliPostMode::CreateFis,
+            wa_mode: MaliWaMode::ViaMaliServer,
+            default_cash_code: String::new(),
+            backup_gdrive: true,
+            last_sync_summary: String::new(),
+            cached_students: Vec::new(),
+            cached_cash_accounts: Vec::new(),
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -238,6 +334,8 @@ pub struct AppConfig {
     pub teachers: Vec<TeacherContact>,
     #[serde(default)]
     pub guardian_mappings: Vec<GuardianMapping>,
+    #[serde(default)]
+    pub mali: MaliConfig,
 }
 
 impl Default for AppConfig {
@@ -262,6 +360,7 @@ impl Default for AppConfig {
             waha: WahaConfig::default(),
             teachers: Vec::new(),
             guardian_mappings: Vec::new(),
+            mali: MaliConfig::default(),
         }
     }
 }

@@ -1,6 +1,7 @@
 use crate::config::{
-    AiProvider, AntiBanPreset, AppConfig, GuardianMapping, OcrMode, TeacherContact, ThemeMode,
-    DEFAULT_SUBFOLDER_TEMPLATE, DEFAULT_WAHA_CAPTION_TEMPLATE,
+    AiProvider, AntiBanPreset, AppConfig, GuardianMapping, MaliPostMode, MaliWaMode, OcrMode,
+    TeacherContact, ThemeMode, DEFAULT_MALI_BASE_URL, DEFAULT_SUBFOLDER_TEMPLATE,
+    DEFAULT_WAHA_CAPTION_TEMPLATE,
 };
 use crate::duplicates::{detect_duplicates, DuplicateCandidate};
 use crate::exporter::{
@@ -15,6 +16,10 @@ use crate::lucian_ui::{
     ux_checkbox, ux_day_night_switch, ux_file_type_badge, ux_floating_toast, ux_icon_button,
     ux_kbd_badge, ux_kv_tile, ux_modal, ux_radio, ux_segmented_tabs, ux_status_pill, ux_switch,
     ux_teacher_picker, SegTab, ToastKind, ToastState, UxButton, UxIcon, UxModalConfig, UxTokens,
+};
+use crate::mali_sync::{
+    apply_mali_student_cache, fetch_mali_bootstrap, is_rm_currency, merge_bootstrap_into_config,
+    push_item_to_mali, test_mali_connection, MaliBootstrapPayload, MaliPushJob, MaliPushOutcome,
 };
 use crate::parser::{
     format_currency_total, match_teacher_index_with_guardians, parse_currency_and_value,
@@ -158,6 +163,16 @@ pub enum SettingsTab {
     OcrAndAi,
     WahaAndTeachers,
     WahaHistory,
+    MaliIntegration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MaliStatusState {
+    #[default]
+    Idle,
+    Working(String),
+    Ok(String),
+    Err(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -225,6 +240,7 @@ pub struct QueueItem {
     pub selected: bool,
     pub status: ItemStatus,
     pub wa_sent_to: Option<String>,
+    pub mali_synced: Option<String>,
     pub file_sha256: String,
     pub duplicate_of: Option<String>,
 }
@@ -268,6 +284,23 @@ enum WahaMsg {
     },
 }
 
+enum MaliMsg {
+    PingResult(Result<String, String>),
+    BootstrapResult(Result<MaliBootstrapPayload, String>),
+    PushItemResult {
+        item_id: u64,
+        result: Result<MaliPushOutcome, String>,
+    },
+    PushBatchFinished {
+        pushed: usize,
+        deduplicated: usize,
+        skipped_non_rm: usize,
+        skipped_bills: usize,
+        failed: usize,
+        first_err: Option<String>,
+    },
+}
+
 struct ScanProgress {
     done: usize,
     total: usize,
@@ -289,6 +322,9 @@ pub struct ResitRapihApp {
     pub settings_tab: SettingsTab,
     pub waha_modal: WahaSendModalState,
     pub waha_test_state: WahaTestState,
+    pub mali_state: MaliStatusState,
+    pub show_mali_token: bool,
+    pub mali_push_in_progress: bool,
     explorer_menu_registered: bool,
     show_api_key: bool,
     show_waha_api_key: bool,
@@ -308,6 +344,8 @@ pub struct ResitRapihApp {
     worker_rx: Receiver<WorkerMsg>,
     waha_tx: Sender<WahaMsg>,
     waha_rx: Receiver<WahaMsg>,
+    mali_tx: Sender<MaliMsg>,
+    mali_rx: Receiver<MaliMsg>,
     scan_progress: Option<ScanProgress>,
     watch_enabled: bool,
     watcher: Option<FolderWatcher>,
@@ -356,6 +394,7 @@ impl ResitRapihApp {
     ) -> Self {
         let (worker_tx, worker_rx) = mpsc::channel();
         let (waha_tx, waha_rx) = mpsc::channel();
+        let (mali_tx, mali_rx) = mpsc::channel();
         let (watch_tx, watch_rx) = mpsc::channel();
         let undo_last_count = UndoHistory::load_from(&history_path).last_batch_len();
         let waha_ledger = WahaLedger::load_from(&waha_ledger_path);
@@ -377,6 +416,9 @@ impl ResitRapihApp {
             settings_tab: SettingsTab::FolderAndArchive,
             waha_modal: WahaSendModalState::default(),
             waha_test_state: WahaTestState::Idle,
+            mali_state: MaliStatusState::Idle,
+            show_mali_token: false,
+            mali_push_in_progress: false,
             explorer_menu_registered,
             show_api_key: false,
             show_waha_api_key: false,
@@ -396,6 +438,8 @@ impl ResitRapihApp {
             worker_rx,
             waha_tx,
             waha_rx,
+            mali_tx,
+            mali_rx,
             scan_progress: None,
             watch_enabled: false,
             watcher: None,
@@ -493,6 +537,7 @@ impl ResitRapihApp {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            mali_synced: None,
             file_sha256,
             duplicate_of: None,
         };
@@ -958,6 +1003,7 @@ impl ResitRapihApp {
                                 selected,
                                 status,
                                 wa_sent_to: None,
+                                mali_synced: None,
                                 file_sha256: out.file_sha256,
                                 duplicate_of: None,
                             }
@@ -983,6 +1029,7 @@ impl ResitRapihApp {
                                 selected: false,
                                 status: ItemStatus::Error(err),
                                 wa_sent_to: None,
+                                mali_synced: None,
                                 file_sha256: String::new(),
                                 duplicate_of: None,
                             }
@@ -1023,7 +1070,7 @@ impl ResitRapihApp {
                 .map(|(i, _)| i)
                 .collect();
             if !indices.is_empty() {
-                self.rename_indices(&indices);
+                self.rename_indices(&indices, Some(ctx));
             }
         }
 
@@ -1174,6 +1221,119 @@ impl ResitRapihApp {
                 }
             }
         }
+
+        while let Ok(msg) = self.mali_rx.try_recv() {
+            match msg {
+                MaliMsg::PingResult(res) => {
+                    self.mali_state = match res {
+                        Ok(ok_msg) => MaliStatusState::Ok(ok_msg),
+                        Err(err_msg) => MaliStatusState::Err(err_msg),
+                    };
+                }
+                MaliMsg::BootstrapResult(res) => match res {
+                    Ok(payload) => {
+                        let stats = merge_bootstrap_into_config(&mut self.config, &payload);
+                        let mut items_updated = false;
+                        for item in &mut self.items {
+                            if apply_mali_student_cache(
+                                &mut item.parsed,
+                                &item.raw_text,
+                                &self.config.mali.cached_students,
+                            ) {
+                                items_updated = true;
+                            }
+                        }
+                        if items_updated {
+                            self.recompute_targets();
+                        }
+                        self.save_config();
+                        self.mali_state = MaliStatusState::Ok(stats.summary.clone());
+                        self.push_toast(
+                            ToastKind::Success,
+                            format!("Sinkronisasi Mali selesai: {}", stats.summary),
+                            false,
+                        );
+                    }
+                    Err(err_msg) => {
+                        self.mali_state = MaliStatusState::Err(err_msg.clone());
+                        self.push_toast(ToastKind::Error, err_msg, false);
+                    }
+                },
+                MaliMsg::PushItemResult { item_id, result } => {
+                    if let Ok(MaliPushOutcome::Pushed {
+                        badge_label,
+                        wa_status,
+                        ..
+                    }) = result
+                    {
+                        if let Some(item) = self.items.iter_mut().find(|i| i.id == item_id) {
+                            item.mali_synced = Some(badge_label);
+                            if item.wa_sent_to.is_none() {
+                                if wa_status.as_deref() == Some("pending") {
+                                    item.wa_sent_to = Some("Antrean WA Mali".to_string());
+                                } else if wa_status.as_deref() == Some("sent") {
+                                    item.wa_sent_to = Some("WA via Mali".to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                MaliMsg::PushBatchFinished {
+                    pushed,
+                    deduplicated,
+                    skipped_non_rm,
+                    skipped_bills,
+                    failed,
+                    first_err,
+                } => {
+                    self.mali_push_in_progress = false;
+                    let mut parts = Vec::new();
+                    if pushed > 0 {
+                        parts.push(format!("{pushed} tercatat"));
+                    }
+                    if deduplicated > 0 {
+                        parts.push(format!("{deduplicated} sudah ada di Mali"));
+                    }
+                    if skipped_non_rm > 0 {
+                        parts.push(format!("{skipped_non_rm} non-RM dilewati"));
+                    }
+                    if skipped_bills > 0 {
+                        parts.push(format!("{skipped_bills} tagihan dilewati"));
+                    }
+                    if failed > 0 {
+                        parts.push(format!("{failed} gagal"));
+                    }
+
+                    if failed > 0 {
+                        let detail = first_err.unwrap_or_else(|| "Gagal mengirim ke Mali.".into());
+                        let msg = if parts.is_empty() {
+                            detail
+                        } else {
+                            format!("Mali ({}): {detail}", parts.join(", "))
+                        };
+                        self.push_toast(ToastKind::Error, msg, false);
+                    } else if pushed > 0 || deduplicated > 0 {
+                        self.push_toast(
+                            ToastKind::Success,
+                            format!("Sinkronisasi ke Mali selesai: {}.", parts.join(", ")),
+                            false,
+                        );
+                    } else if skipped_non_rm > 0 {
+                        self.push_toast(
+                            ToastKind::Info,
+                            format!(
+                                "Dokumen non-RM ({skipped_non_rm} file) dilewati karena buku Mali hanya menerima mata uang RM."
+                            ),
+                            false,
+                        );
+                    }
+
+                    if pushed > 0 {
+                        self.maybe_auto_export_recap();
+                    }
+                }
+            }
+        }
     }
 
     fn evaluate_item_status(
@@ -1313,6 +1473,10 @@ impl ResitRapihApp {
     }
 
     pub fn rename_selected(&mut self) {
+        self.rename_selected_with_ctx(None);
+    }
+
+    fn rename_selected_with_ctx(&mut self, ctx: Option<&egui::Context>) {
         let indices: Vec<usize> = self
             .items
             .iter()
@@ -1330,10 +1494,10 @@ impl ResitRapihApp {
             return;
         }
 
-        self.rename_indices(&indices);
+        self.rename_indices(&indices, ctx);
     }
 
-    fn rename_indices(&mut self, indices: &[usize]) {
+    fn rename_indices(&mut self, indices: &[usize], ctx: Option<&egui::Context>) {
         self.recompute_targets();
 
         let mut plan = Vec::new();
@@ -1350,6 +1514,7 @@ impl ResitRapihApp {
         let (outcomes, history_err) = execute_renames(&plan, &self.history_path);
         let mut ok_count = 0usize;
         let mut err_msgs = Vec::new();
+        let mut renamed_ok_ids = Vec::new();
         let mut renamed_student_fee_ids = Vec::new();
 
         for outcome in outcomes {
@@ -1367,6 +1532,7 @@ impl ResitRapihApp {
                             .to_string();
                         item.selected = false;
                         item.status = ItemStatus::Renamed;
+                        renamed_ok_ids.push(item.id);
                         if item.parsed.is_student_fee
                             || item.parsed.category.eq_ignore_ascii_case("Yuran Siswa")
                         {
@@ -1409,6 +1575,24 @@ impl ResitRapihApp {
 
         if ok_count > 0 {
             self.maybe_auto_export_recap();
+        }
+
+        let mali_auto_push = self.config.mali.enabled
+            && self.config.mali.auto_push_after_rename
+            && !self.config.mali.api_token.trim().is_empty();
+        if mali_auto_push && !renamed_ok_ids.is_empty() {
+            self.start_mali_push_items(&renamed_ok_ids, false, ctx);
+        }
+
+        // Mutual Double-Send Guard: when Mali server WAHA handles RM student receipts,
+        // do not also open the desktop WAHA send modal for those same RM receipts.
+        if mali_auto_push && self.config.mali.wa_mode == MaliWaMode::ViaMaliServer {
+            renamed_student_fee_ids.retain(|id| {
+                self.items
+                    .iter()
+                    .find(|i| i.id == *id)
+                    .is_some_and(|item| !is_rm_currency(&item.parsed.currency, &item.parsed.amount))
+            });
         }
 
         if !renamed_student_fee_ids.is_empty() && self.config.waha.auto_prompt_after_rename {
@@ -1637,7 +1821,7 @@ impl ResitRapihApp {
                     .inner_margin(Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
-                self.render_bottom_bar(ui, &t);
+                self.render_bottom_bar(ui, ctx, &t);
             });
 
         // 4. Right Inspector Drawer (#273)
@@ -1822,7 +2006,7 @@ impl ResitRapihApp {
             }
         }
         if ctrl_r {
-            self.rename_selected();
+            self.rename_selected_with_ctx(Some(ctx));
         }
         if ctrl_z && !any_text_focused && self.undo_last_count > 0 {
             self.perform_undo();
@@ -1845,20 +2029,23 @@ impl ResitRapihApp {
         let mut rescan_clicked = false;
         let mut watch_next: Option<bool> = None;
         let pending_waha_n = self.waha_ledger.pending_or_failed_count();
+        let mali_ready = self.config.mali.enabled && !self.config.mali.api_token.trim().is_empty();
+        let mali_has_err = matches!(self.mali_state, MaliStatusState::Err(_));
+        let mali_last_sync = self.config.mali.last_sync_summary.clone();
 
         egui::Sides::new().show(
             ui,
             |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 5.0;
 
                 // Brand Mark + Title
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                 paint_brand_mark(ui.painter(), rect, t);
-                ui.label(t.semibold("ResitRapih", 17.0, t.ink));
+                ui.label(t.semibold("ResitRapih", 16.5, t.ink));
 
                 // Clickable Active Folder Pill (compact folder name; full path on hover)
                 if let Some(folder) = &folder_clone {
-                    let display = folder_badge_name(folder, 12);
+                    let display = folder_badge_name(folder, 10);
                     let pill_resp = UxButton::secondary(&display)
                         .icon(UxIcon::Folder)
                         .min_size(Vec2::new(0.0, 28.0))
@@ -1874,7 +2061,7 @@ impl ResitRapihApp {
                 }
 
                 // Vertical divider
-                let (div_r, _) = ui.allocate_exact_size(Vec2::new(4.0, 20.0), Sense::hover());
+                let (div_r, _) = ui.allocate_exact_size(Vec2::new(3.0, 20.0), Sense::hover());
                 ui.painter().line_segment(
                     [
                         Pos2::new(div_r.center().x, div_r.top()),
@@ -1922,8 +2109,8 @@ impl ResitRapihApp {
 
                 ui.add_space(2.0);
                 let mut watch_val = self.watch_enabled;
-                if ux_switch(ui, &mut watch_val, "Auto-Watch", true, t, rm)
-                    .on_hover_text("Pantau folder otomatis saat ada file baru masuk")
+                if ux_switch(ui, &mut watch_val, "Watch", true, t, rm)
+                    .on_hover_text("Auto-Watch: pantau folder otomatis saat ada file baru masuk")
                     .changed()
                 {
                     watch_next = Some(watch_val);
@@ -1931,7 +2118,7 @@ impl ResitRapihApp {
 
                 if self.watch_enabled {
                     let mut auto_ren = self.config.auto_rename_on_watch;
-                    if ux_switch(ui, &mut auto_ren, "Langsung rename", true, t, rm)
+                    if ux_switch(ui, &mut auto_ren, "Auto-Rename", true, t, rm)
                         .on_hover_text(
                             "Langsung rename file baru jika tanggal, vendor, dan total lengkap",
                         )
@@ -1943,26 +2130,27 @@ impl ResitRapihApp {
                 }
             },
             |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 6.0;
 
-                // Right-to-left layout in egui::Sides right closure -> render rightmost first?
-                // Note: egui::Sides right closure uses right_to_left layout!
+                // Note: egui::Sides right closure uses right_to_left layout
                 if ux_day_night_switch(ui, &mut is_dark, t, rm).changed() {
                     theme_toggled = true;
                 }
 
-                if UxButton::secondary("Pengaturan")
-                    .icon(UxIcon::Sliders)
-                    .show(ui, t)
-                    .on_hover_text(
-                        "Pengaturan Folder & Arsip, OCR, AI Vision, WAHA, dan Daftar Guru",
-                    )
-                    .clicked()
+                if ux_icon_button(
+                    ui,
+                    UxIcon::Sliders,
+                    30.0,
+                    true,
+                    "Pengaturan Folder & Arsip, OCR, AI Vision, WAHA, Guru, dan Integrasi Mali",
+                    t,
+                )
+                .clicked()
                 {
                     open_settings_tab = Some(SettingsTab::FolderAndArchive);
                 }
 
-                let mut waha_btn = UxButton::secondary("WAHA & Guru").icon(UxIcon::Send);
+                let mut waha_btn = UxButton::secondary("WAHA").icon(UxIcon::Send);
                 if pending_waha_n > 0 {
                     waha_btn = waha_btn.dot(t.warn_dot);
                 } else if waha_configured {
@@ -1975,6 +2163,27 @@ impl ResitRapihApp {
                 };
                 if waha_btn.show(ui, t).on_hover_text(waha_tip).clicked() {
                     open_settings_tab = Some(SettingsTab::WahaAndTeachers);
+                }
+
+                let mut mali_btn = UxButton::secondary("Mali").icon(UxIcon::CloudSync);
+                if mali_has_err {
+                    mali_btn = mali_btn.dot(t.danger_dot);
+                } else if mali_ready {
+                    mali_btn = mali_btn.dot(t.mint_dot);
+                }
+                let mali_tip = if mali_ready {
+                    if mali_last_sync.is_empty() {
+                        "Integrasi Akuntansi Mali aktif. Klik untuk pengaturan & sinkronisasi."
+                            .to_string()
+                    } else {
+                        format!("Integrasi Mali aktif ({mali_last_sync})")
+                    }
+                } else {
+                    "Hubungkan ResitRapih dengan aplikasi akuntansi Mali (mali.makeapp.biz.id)"
+                        .to_string()
+                };
+                if mali_btn.show(ui, t).on_hover_text(mali_tip).clicked() {
+                    open_settings_tab = Some(SettingsTab::MaliIntegration);
                 }
             },
         );
@@ -2773,11 +2982,15 @@ impl ResitRapihApp {
                 let avail_height = ui.available_height().max(200.0);
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let avail_w = ui.available_width();
-                let fixed_and_gaps = 30.0 + 88.0 + 72.0 + 104.0 + 48.0;
-                let flex_budget = (avail_w - fixed_and_gaps).max(300.0);
-                let orig_col_w = (flex_budget * 0.27).clamp(104.0, 165.0);
-                let vendor_col_w = (flex_budget * 0.20).clamp(80.0, 128.0);
-                let target_col_w = (flex_budget - orig_col_w - vendor_col_w).max(160.0);
+                let any_mali_synced = visible
+                    .iter()
+                    .any(|&idx| self.items[idx].mali_synced.is_some());
+                let status_col_w = if any_mali_synced { 154.0 } else { 104.0 };
+                let fixed_and_gaps = 28.0 + 82.0 + 68.0 + status_col_w + 42.0;
+                let flex_budget = (avail_w - fixed_and_gaps).max(200.0);
+                let orig_col_w = (flex_budget * 0.28).clamp(80.0, 155.0);
+                let vendor_col_w = (flex_budget * 0.22).clamp(66.0, 120.0);
+                let target_col_w = (flex_budget - orig_col_w - vendor_col_w).max(96.0);
 
                 TableBuilder::new(ui)
                     .striped(true)
@@ -2786,13 +2999,13 @@ impl ResitRapihApp {
                     .sense(Sense::click())
                     .min_scrolled_height(avail_height)
                     .max_scroll_height(avail_height)
-                    .column(Column::exact(30.0))
+                    .column(Column::exact(28.0))
                     .column(Column::exact(orig_col_w).clip(true))
-                    .column(Column::exact(88.0))
+                    .column(Column::exact(82.0))
                     .column(Column::exact(vendor_col_w).clip(true))
-                    .column(Column::exact(72.0))
+                    .column(Column::exact(68.0))
                     .column(Column::exact(target_col_w).clip(true))
-                    .column(Column::exact(104.0))
+                    .column(Column::exact(status_col_w).clip(true))
                     .header(32.0, |mut header| {
                         header.col(|ui| {
                             ui.add_space(6.0);
@@ -2936,12 +3149,13 @@ impl ResitRapihApp {
                                 }
                             });
 
-                            // Col 7: Semantic Status Pill with 6px colored dot
+                            // Col 7: Semantic Status Pill with 6px colored dot (+ Mali badge)
                             row.col(|ui| {
+                                let has_mali = item.mali_synced.is_some();
                                 let (label, fg, bg, dot, tooltip) =
                                     if let Some(guru) = &item.wa_sent_to {
                                         (
-                                            "Terkirim WA",
+                                            if has_mali { "WA" } else { "Terkirim WA" },
                                             t.mint_fg,
                                             t.mint_bg,
                                             t.mint_dot,
@@ -2992,6 +3206,19 @@ impl ResitRapihApp {
                                 if let Some(detail) = tooltip {
                                     pill_resp.on_hover_text(detail);
                                 }
+                                if let Some(mali_badge) = &item.mali_synced {
+                                    ui.add_space(4.0);
+                                    let is_draft = mali_badge.contains("Draft");
+                                    let (m_fg, m_bg, m_dot) = if is_draft {
+                                        (t.info_fg, t.info_bg, t.info_dot)
+                                    } else {
+                                        (t.mint_fg, t.mint_bg, t.mint_dot)
+                                    };
+                                    ux_status_pill(ui, mali_badge, m_fg, m_bg, m_dot, t)
+                                        .on_hover_text(format!(
+                                            "Tersinkron ke pembukuan Mali: {mali_badge}"
+                                        ));
+                                }
                             });
 
                             if row.response().clicked() {
@@ -3031,7 +3258,9 @@ impl ResitRapihApp {
         let mut field_edited = false;
         let mut rename_this = false;
         let mut send_waha_this = false;
+        let mut push_mali_this = false;
         let mut open_location = false;
+        let mali_push_busy = self.mali_push_in_progress;
 
         // #273 Inspector Header Toolbar: < > "1 dari 6" "Inspektor" [X]
         ui.horizontal(|ui| {
@@ -3120,6 +3349,32 @@ impl ResitRapihApp {
                 ux_kv_tile(&mut cols[0], "SUMBER", item.source.label(), t.ink, t);
                 ux_kv_tile(&mut cols[1], "STATUS", &status_lbl, status_col, t);
             });
+
+            if let Some(mali_badge) = &item.mali_synced {
+                ui.add_space(8.0);
+                let is_draft = mali_badge.contains("Draft");
+                let (m_fg, m_bg, m_dot) = if is_draft {
+                    (t.info_fg, t.info_bg, t.info_dot)
+                } else {
+                    (t.mint_fg, t.mint_bg, t.mint_dot)
+                };
+                egui::Frame::new()
+                    .fill(m_bg)
+                    .stroke(Stroke::new(1.0_f32, m_dot))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (ic_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            paint_icon(ui.painter(), ic_r, UxIcon::CloudSync, m_fg);
+                            ui.label(t.semibold("Status Mali:", 11.5, m_fg));
+                            ui.label(mono(mali_badge, 11.5, m_fg));
+                        });
+                    });
+            }
 
             if let Some(dup_reason) = &item.duplicate_of {
                 ui.add_space(8.0);
@@ -3388,6 +3643,24 @@ impl ResitRapihApp {
                     open_location = true;
                 }
             });
+            ui.add_space(6.0);
+            let mali_btn_label = if mali_push_busy {
+                "Mengirim ke Mali\u{2026}"
+            } else {
+                "Kirim ke Mali"
+            };
+            if UxButton::secondary(mali_btn_label)
+                .icon(UxIcon::CloudSync)
+                .busy(mali_push_busy)
+                .enabled(!mali_push_busy)
+                .min_size(Vec2::new(full_w, 30.0))
+                .corner_radius(9)
+                .show(ui, t)
+                .on_hover_text("Kirim dokumen RM ini ke pembukuan Mali (Fiş / Draft Fiş)")
+                .clicked()
+            {
+                push_mali_this = true;
+            }
 
             ui.add_space(12.0);
             egui::CollapsingHeader::new(t.semibold("Teks Terbaca", 12.0, t.ink_2))
@@ -3438,10 +3711,23 @@ impl ResitRapihApp {
             self.recompute_targets();
         }
         if rename_this {
-            self.rename_indices(&[idx]);
+            self.rename_indices(&[idx], Some(ctx));
         }
         if send_waha_this {
             self.open_waha_send_modal_for_items(&[sel_id]);
+        }
+        if push_mali_this {
+            if self.config.mali.api_token.trim().is_empty() {
+                self.settings_tab = SettingsTab::MaliIntegration;
+                self.settings_open = true;
+                self.push_toast(
+                    ToastKind::Info,
+                    "Tempel Token API Mali terlebih dahulu untuk mengirim resit ke Mali.",
+                    false,
+                );
+            } else {
+                self.start_mali_push_items(&[sel_id], true, Some(ctx));
+            }
         }
         if open_location {
             let path = self.items[idx].path.clone();
@@ -3451,7 +3737,7 @@ impl ResitRapihApp {
         }
     }
 
-    fn render_bottom_bar(&mut self, ui: &mut egui::Ui, t: &UxTokens) {
+    fn render_bottom_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &UxTokens) {
         let total = self.items.len();
         let selected_count = self
             .items
@@ -3459,30 +3745,77 @@ impl ResitRapihApp {
             .filter(|i| i.selected && !i.status.is_done())
             .count();
 
+        let mali_candidate_ids: Vec<u64> = if self.config.mali.enabled {
+            let selected_rm: Vec<u64> = self
+                .items
+                .iter()
+                .filter(|i| {
+                    i.selected
+                        && i.mali_synced.is_none()
+                        && is_rm_currency(&i.parsed.currency, &i.parsed.amount)
+                })
+                .map(|i| i.id)
+                .collect();
+            if !selected_rm.is_empty() {
+                selected_rm
+            } else {
+                let done_rm: Vec<u64> = self
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        i.status.is_done()
+                            && i.mali_synced.is_none()
+                            && is_rm_currency(&i.parsed.currency, &i.parsed.amount)
+                    })
+                    .map(|i| i.id)
+                    .collect();
+                if !done_rm.is_empty() {
+                    done_rm
+                } else {
+                    self.items
+                        .iter()
+                        .filter(|i| {
+                            i.mali_synced.is_none()
+                                && is_rm_currency(&i.parsed.currency, &i.parsed.amount)
+                        })
+                        .map(|i| i.id)
+                        .collect()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+
+        let mut trigger_rename = false;
+        let mut trigger_mali_batch = false;
+
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(t.semibold(format!("{selected_count} dipilih"), 13.0, t.ink));
             ui.label(regular(format!("dari {total} file"), 13.0, t.ink_2));
-            ui.add_space(10.0);
-            ui.label(regular(
-                "Ctrl+V Tempel · Ctrl+R Rename · Ctrl+Z Undo",
-                11.5,
-                t.ink_3,
-            ));
+            let shortcut_text = if self.config.mali.enabled {
+                "Ctrl+V · Ctrl+R · Ctrl+Z"
+            } else {
+                "Ctrl+V Tempel · Ctrl+R Rename · Ctrl+Z Undo"
+            };
+            if ui.available_width() > 740.0 {
+                ui.add_space(6.0);
+                ui.label(regular(shortcut_text, 11.2, t.ink_3));
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
 
                 let cta_text = format!("Rename Terpilih ({selected_count} File)");
                 if UxButton::primary(&cta_text)
                     .icon(UxIcon::Check)
                     .enabled(selected_count > 0)
-                    .min_size(Vec2::new(196.0, 34.0))
+                    .min_size(Vec2::new(186.0, 34.0))
                     .corner_radius(11)
                     .show(ui, t)
                     .clicked()
                 {
-                    self.rename_selected();
+                    trigger_rename = true;
                 }
 
                 let undo_label = if self.undo_last_count > 0 {
@@ -3493,7 +3826,7 @@ impl ResitRapihApp {
                 if UxButton::secondary(&undo_label)
                     .icon(UxIcon::Undo)
                     .enabled(self.undo_last_count > 0)
-                    .min_size(Vec2::new(158.0, 34.0))
+                    .min_size(Vec2::new(146.0, 34.0))
                     .corner_radius(10)
                     .show(ui, t)
                     .on_hover_text("Batalkan batch rename terakhir (Ctrl+Z)")
@@ -3505,7 +3838,7 @@ impl ResitRapihApp {
                 if UxButton::secondary("Ekspor Excel / CSV")
                     .icon(UxIcon::Download)
                     .enabled(total > 0)
-                    .min_size(Vec2::new(154.0, 34.0))
+                    .min_size(Vec2::new(144.0, 34.0))
                     .corner_radius(10)
                     .show(ui, t)
                     .on_hover_text("Ekspor rekap seluruh dokumen ke Excel (.xlsx) atau CSV UTF-8")
@@ -3513,7 +3846,157 @@ impl ResitRapihApp {
                 {
                     self.export_rekap_manual();
                 }
+
+                if self.config.mali.enabled {
+                    let mali_n = mali_candidate_ids.len();
+                    let mali_lbl = if self.mali_push_in_progress {
+                        "Mengirim ke Mali\u{2026}".to_string()
+                    } else if mali_n > 0 {
+                        format!("Kirim RM ke Mali ({mali_n})")
+                    } else {
+                        "Kirim RM ke Mali".to_string()
+                    };
+                    if UxButton::secondary(&mali_lbl)
+                        .icon(UxIcon::CloudSync)
+                        .busy(self.mali_push_in_progress)
+                        .enabled(mali_n > 0 && !self.mali_push_in_progress)
+                        .min_size(Vec2::new(138.0, 34.0))
+                        .corner_radius(10)
+                        .show(ui, t)
+                        .on_hover_text(
+                            "Kirim resit & tagihan RM yang belum tersinkron ke pembukuan Mali",
+                        )
+                        .clicked()
+                    {
+                        trigger_mali_batch = true;
+                    }
+                }
             });
+        });
+
+        if trigger_rename {
+            self.rename_selected_with_ctx(Some(ctx));
+        }
+        if trigger_mali_batch {
+            if self.config.mali.api_token.trim().is_empty() {
+                self.settings_tab = SettingsTab::MaliIntegration;
+                self.settings_open = true;
+                self.push_toast(
+                    ToastKind::Info,
+                    "Tempel Token API Mali terlebih dahulu untuk mengirim resit ke Mali.",
+                    false,
+                );
+            } else {
+                self.start_mali_push_items(&mali_candidate_ids, true, Some(ctx));
+            }
+        }
+    }
+
+    fn start_mali_connection_test(&mut self, ctx: &egui::Context) {
+        self.mali_state =
+            MaliStatusState::Working("Memeriksa koneksi ke server Mali\u{2026}".into());
+        let cfg = self.config.mali.clone();
+        let tx = self.mali_tx.clone();
+        let repaint_ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = test_mali_connection(&cfg).map(|info| info.summary);
+            let _ = tx.send(MaliMsg::PingResult(res));
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn start_mali_bootstrap_sync(&mut self, ctx: &egui::Context) {
+        self.mali_state = MaliStatusState::Working(
+            "Menarik daftar murid, guru, wali & akun kas/bank\u{2026}".into(),
+        );
+        let cfg = self.config.mali.clone();
+        let tx = self.mali_tx.clone();
+        let repaint_ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = fetch_mali_bootstrap(&cfg);
+            let _ = tx.send(MaliMsg::BootstrapResult(res));
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    pub fn start_mali_push_items(
+        &mut self,
+        item_ids: &[u64],
+        is_manual: bool,
+        ctx: Option<&egui::Context>,
+    ) {
+        let mut jobs = Vec::new();
+        for &id in item_ids {
+            let Some(item) = self.items.iter().find(|i| i.id == id) else {
+                continue;
+            };
+            jobs.push(MaliPushJob {
+                item_id: item.id,
+                file_path: item.path.clone(),
+                filename: item.original_name.clone(),
+                parsed: item.parsed.clone(),
+                raw_text: item.raw_text.clone(),
+                wa_already_sent: item.wa_sent_to.is_some(),
+                wa_as_doc: self.config.waha.send_all_as_document,
+                is_manual,
+            });
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        self.mali_push_in_progress = true;
+        let cfg = self.config.mali.clone();
+        let tx = self.mali_tx.clone();
+        let repaint_ctx = ctx.cloned();
+
+        thread::spawn(move || {
+            let mut pushed = 0usize;
+            let mut deduplicated = 0usize;
+            let mut skipped_non_rm = 0usize;
+            let mut skipped_bills = 0usize;
+            let mut failed = 0usize;
+            let mut first_err: Option<String> = None;
+
+            for job in jobs {
+                let item_id = job.item_id;
+                let res = push_item_to_mali(&cfg, &job);
+                match &res {
+                    Ok(MaliPushOutcome::Pushed {
+                        deduplicated: true, ..
+                    }) => deduplicated += 1,
+                    Ok(MaliPushOutcome::Pushed {
+                        deduplicated: false,
+                        ..
+                    }) => pushed += 1,
+                    Ok(MaliPushOutcome::SkippedNonRm { .. }) => skipped_non_rm += 1,
+                    Ok(MaliPushOutcome::SkippedBillsDisabled) => skipped_bills += 1,
+                    Err(e) => {
+                        failed += 1;
+                        if first_err.is_none() {
+                            first_err = Some(e.clone());
+                        }
+                    }
+                }
+                let _ = tx.send(MaliMsg::PushItemResult {
+                    item_id,
+                    result: res,
+                });
+                if let Some(ref c) = repaint_ctx {
+                    c.request_repaint();
+                }
+            }
+
+            let _ = tx.send(MaliMsg::PushBatchFinished {
+                pushed,
+                deduplicated,
+                skipped_non_rm,
+                skipped_bills,
+                failed,
+                first_err,
+            });
+            if let Some(ref c) = repaint_ctx {
+                c.request_repaint();
+            }
         });
     }
 
@@ -3751,6 +4234,8 @@ impl ResitRapihApp {
         let mut trigger_waha_test = false;
         let mut trigger_waha_retry = false;
         let mut clear_sent_history = false;
+        let mut trigger_mali_ping = false;
+        let mut trigger_mali_bootstrap = false;
         let mut explorer_action: Option<bool> = None;
         let rm = self.config.reduced_motion;
         let pending_waha_n = self.waha_ledger.pending_or_failed_count();
@@ -3760,20 +4245,21 @@ impl ResitRapihApp {
             id: "settings_modal",
             title: "Pengaturan ResitRapih",
             subtitle:
-                "Konfigurasi folder arsip, ekspor, OCR, AI Vision, proteksi Anti-Ban WAHA, dan daftar Guru",
+                "Konfigurasi folder arsip, ekspor, OCR, AI Vision, proteksi Anti-Ban WAHA, dan integrasi Mali",
             icon: UxIcon::Sliders,
-            width: 710.0,
+            width: 760.0,
             closable: true,
             suppress_backdrop_close: false,
         };
 
         let (backdrop_or_x_closed, ()) = ux_modal(ctx, &modal_cfg, t, rm, |ui| {
-            // #416 Sliding Pill 4-Tab Segmented Control
+            // #416 Sliding Pill 5-Tab Segmented Control
             let mut tab_idx = match self.settings_tab {
                 SettingsTab::FolderAndArchive => 0,
                 SettingsTab::OcrAndAi => 1,
                 SettingsTab::WahaAndTeachers => 2,
                 SettingsTab::WahaHistory => 3,
+                SettingsTab::MaliIntegration => 4,
             };
             let tabs = [
                 SegTab {
@@ -3781,11 +4267,11 @@ impl ResitRapihApp {
                     count: None,
                 },
                 SegTab {
-                    label: "OCR & AI Vision",
+                    label: "OCR & AI",
                     count: None,
                 },
                 SegTab {
-                    label: "WAHA & Anti-Ban",
+                    label: "WAHA & Guru",
                     count: if self.config.teachers.is_empty() {
                         None
                     } else {
@@ -3800,13 +4286,22 @@ impl ResitRapihApp {
                         Some(pending_waha_n)
                     },
                 },
+                SegTab {
+                    label: "Integrasi Mali",
+                    count: if self.config.mali.cached_students.is_empty() {
+                        None
+                    } else {
+                        Some(self.config.mali.cached_students.len())
+                    },
+                },
             ];
             if ux_segmented_tabs(ui, "settings_header_tabs", &tabs, &mut tab_idx, t, rm) {
                 self.settings_tab = match tab_idx {
                     0 => SettingsTab::FolderAndArchive,
                     1 => SettingsTab::OcrAndAi,
                     2 => SettingsTab::WahaAndTeachers,
-                    _ => SettingsTab::WahaHistory,
+                    3 => SettingsTab::WahaHistory,
+                    _ => SettingsTab::MaliIntegration,
                 };
             }
 
@@ -3844,6 +4339,15 @@ impl ResitRapihApp {
                             &mut clear_sent_history,
                         );
                     }
+                    SettingsTab::MaliIntegration => {
+                        self.render_settings_tab_mali(
+                            ui,
+                            t,
+                            &mut should_save,
+                            &mut trigger_mali_ping,
+                            &mut trigger_mali_bootstrap,
+                        );
+                    }
                 });
 
             ui.add_space(12.0);
@@ -3878,6 +4382,12 @@ impl ResitRapihApp {
         }
         if trigger_waha_retry {
             self.start_waha_retry_pending(ctx);
+        }
+        if trigger_mali_ping {
+            self.start_mali_connection_test(ctx);
+        }
+        if trigger_mali_bootstrap {
+            self.start_mali_bootstrap_sync(ctx);
         }
         if clear_sent_history {
             self.waha_ledger.clear_sent_records();
@@ -5276,6 +5786,425 @@ impl ResitRapihApp {
         }
     }
 
+    fn render_settings_tab_mali(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &UxTokens,
+        should_save: &mut bool,
+        trigger_mali_ping: &mut bool,
+        trigger_mali_bootstrap: &mut bool,
+    ) {
+        let rm = self.config.reduced_motion;
+        let mali_busy = matches!(self.mali_state, MaliStatusState::Working(_));
+
+        // Card 1: Koneksi Server Mali
+        egui::Frame::new()
+            .fill(t.surface_2)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    paint_icon(ui.painter(), ic_r, UxIcon::CloudSync, t.accent);
+                    ui.label(t.semibold(
+                        "Koneksi Server Mali (mali.makeapp.biz.id)",
+                        13.0,
+                        t.ink,
+                    ));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ready = self.config.mali.enabled
+                            && !self.config.mali.api_token.trim().is_empty();
+                        if ready {
+                            ux_status_pill(ui, "Aktif", t.mint_fg, t.mint_bg, t.mint_dot, t);
+                        } else {
+                            ux_status_pill(ui, "Nonaktif", t.info_fg, t.info_bg, t.info_dot, t);
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+                if ux_switch(
+                    ui,
+                    &mut self.config.mali.enabled,
+                    "Aktifkan Integrasi Akuntansi Mali",
+                    true,
+                    t,
+                    rm,
+                )
+                .changed()
+                {
+                    *should_save = true;
+                }
+
+                ui.add_space(8.0);
+                egui::Grid::new("mali_settings_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(regular("URL Server Mali:", 12.2, t.ink_2));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.config.mali.base_url)
+                                    .font(mono_font(12.0))
+                                    .desired_width(430.0)
+                                    .hint_text(DEFAULT_MALI_BASE_URL),
+                            )
+                            .changed()
+                        {
+                            *should_save = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(regular("Token API Scoped:", 12.2, t.ink_2));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.config.mali.api_token)
+                                        .password(!self.show_mali_token)
+                                        .font(mono_font(12.0))
+                                        .desired_width(394.0)
+                                        .hint_text("mali_rr_..."),
+                                )
+                                .changed()
+                            {
+                                *should_save = true;
+                            }
+                            let eye_ic = if self.show_mali_token {
+                                UxIcon::EyeOff
+                            } else {
+                                UxIcon::Eye
+                            };
+                            let tip = if self.show_mali_token {
+                                "Sembunyikan Token API Mali"
+                            } else {
+                                "Lihat Token API Mali"
+                            };
+                            if ux_icon_button(ui, eye_ic, 28.0, true, tip, t).clicked() {
+                                self.show_mali_token = !self.show_mali_token;
+                            }
+                        });
+                        ui.end_row();
+                    });
+
+                ui.add_space(4.0);
+                ui.label(regular(
+                    "Buat token di halaman Profil & Keamanan pada web Mali, lalu tempel di sini.",
+                    11.2,
+                    t.ink_3,
+                ));
+
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                    if UxButton::secondary("Tes Koneksi")
+                        .icon(UxIcon::Refresh)
+                        .busy(mali_busy)
+                        .enabled(!mali_busy)
+                        .min_size(Vec2::new(132.0, 32.0))
+                        .corner_radius(9)
+                        .show(ui, t)
+                        .clicked()
+                    {
+                        *should_save = true;
+                        *trigger_mali_ping = true;
+                    }
+                    if UxButton::primary("Sinkron Data dari Mali")
+                        .icon(UxIcon::CloudSync)
+                        .busy(mali_busy)
+                        .enabled(!mali_busy)
+                        .min_size(Vec2::new(192.0, 32.0))
+                        .corner_radius(9)
+                        .show(ui, t)
+                        .on_hover_text(
+                            "Tarik daftar murid aktif, guru, alias wali, dan akun kas/bank dari Mali",
+                        )
+                        .clicked()
+                    {
+                        *should_save = true;
+                        *trigger_mali_bootstrap = true;
+                    }
+                });
+
+                match &self.mali_state {
+                    MaliStatusState::Idle => {}
+                    MaliStatusState::Working(msg) => {
+                        ui.add_space(8.0);
+                        ui.label(regular(msg, 11.8, t.accent));
+                    }
+                    MaliStatusState::Ok(msg) => {
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(t.mint_bg)
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (ic_r, _) = ui
+                                        .allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                    paint_icon(ui.painter(), ic_r, UxIcon::Check, t.mint_fg);
+                                    ui.label(t.semibold(msg, 11.5, t.mint_fg));
+                                });
+                            });
+                    }
+                    MaliStatusState::Err(err) => {
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(t.danger_bg)
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (ic_r, _) = ui
+                                        .allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                    paint_icon(
+                                        ui.painter(),
+                                        ic_r,
+                                        UxIcon::AlertCircle,
+                                        t.danger_fg,
+                                    );
+                                    ui.label(t.semibold(err, 11.5, t.danger_fg));
+                                });
+                            });
+                    }
+                }
+
+                if !self.config.mali.last_sync_summary.is_empty()
+                    || !self.config.mali.cached_students.is_empty()
+                    || !self.config.mali.cached_cash_accounts.is_empty()
+                {
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                        if !self.config.mali.last_sync_summary.is_empty() {
+                            ui.label(regular(
+                                &self.config.mali.last_sync_summary,
+                                11.2,
+                                t.ink_2,
+                            ));
+                        }
+                        ux_status_pill(
+                            ui,
+                            &format!("{} Murid", self.config.mali.cached_students.len()),
+                            t.mint_fg,
+                            t.mint_bg,
+                            t.mint_dot,
+                            t,
+                        );
+                        ux_status_pill(
+                            ui,
+                            &format!("{} Guru", self.config.teachers.len()),
+                            t.info_fg,
+                            t.info_bg,
+                            t.info_dot,
+                            t,
+                        );
+                        ux_status_pill(
+                            ui,
+                            &format!(
+                                "{} Akun Kas/Bank",
+                                self.config.mali.cached_cash_accounts.len()
+                            ),
+                            t.info_fg,
+                            t.info_bg,
+                            t.info_dot,
+                            t,
+                        );
+                    });
+                }
+            });
+
+        ui.add_space(10.0);
+
+        // Card 2: Aturan Pembukuan Fiş & Pengiriman WAHA Terpusat
+        egui::Frame::new()
+            .fill(t.surface_2)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(t.semibold(
+                    "Aturan Pembukuan Fiş & Koordinasi WhatsApp Guru",
+                    13.0,
+                    t.ink,
+                ));
+                ui.add_space(6.0);
+
+                egui::Frame::new()
+                    .fill(t.info_bg)
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (ic_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            paint_icon(ui.painter(), ic_r, UxIcon::Info, t.info_fg);
+                            ui.label(regular(
+                                "Hanya dokumen bermata uang RM (Ringgit Malaysia) yang dikirim ke pembukuan Mali. Dokumen Rp / mata uang lain tetap dirapikan secara lokal.",
+                                11.4,
+                                t.info_fg,
+                            ));
+                        });
+                    });
+
+                ui.add_space(8.0);
+                if ux_switch(
+                    ui,
+                    &mut self.config.mali.auto_push_after_rename,
+                    "Otomatis kirim ke Mali setelah Rename berhasil",
+                    true,
+                    t,
+                    rm,
+                )
+                .changed()
+                {
+                    *should_save = true;
+                }
+                ui.add_space(5.0);
+                if ux_switch(
+                    ui,
+                    &mut self.config.mali.push_bills_as_draft,
+                    "Kirim juga tagihan umum RM (Listrik, Internet, Belanja) sebagai Draft Fiş",
+                    true,
+                    t,
+                    rm,
+                )
+                .changed()
+                {
+                    *should_save = true;
+                }
+                ui.add_space(5.0);
+                if ux_switch(
+                    ui,
+                    &mut self.config.mali.backup_gdrive,
+                    "Cadangkan juga ke Google Drive Mali jika terhubung",
+                    true,
+                    t,
+                    rm,
+                )
+                .changed()
+                {
+                    *should_save = true;
+                }
+
+                ui.add_space(10.0);
+                paint_hairline(ui, t.line);
+                ui.add_space(8.0);
+
+                ui.label(t.semibold("Mode Pencatatan Yuran Murid", 12.2, t.ink));
+                ui.add_space(4.0);
+                for mode in [MaliPostMode::CreateFis, MaliPostMode::DraftOnly] {
+                    if ux_radio(
+                        ui,
+                        self.config.mali.post_mode == mode,
+                        mode.label(),
+                        t,
+                        rm,
+                    )
+                    .clicked()
+                    {
+                        self.config.mali.post_mode = mode;
+                        *should_save = true;
+                    }
+                    ui.add_space(2.0);
+                }
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.label(t.semibold("Akun Kas / Bank Default:", 12.2, t.ink));
+                    if self.config.mali.cached_cash_accounts.is_empty() {
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(
+                                    &mut self.config.mali.default_cash_code,
+                                )
+                                .font(mono_font(12.0))
+                                .desired_width(180.0)
+                                .hint_text("Contoh: 102.01.01"),
+                            )
+                            .changed()
+                        {
+                            *should_save = true;
+                        }
+                    } else {
+                        let selected_label = self
+                            .config
+                            .mali
+                            .cached_cash_accounts
+                            .iter()
+                            .find(|a| a.code == self.config.mali.default_cash_code)
+                            .map(|a| format!("{} - {}", a.code, a.name))
+                            .unwrap_or_else(|| {
+                                if self.config.mali.default_cash_code.trim().is_empty() {
+                                    "Pilih akun kas / bank\u{2026}".to_string()
+                                } else {
+                                    self.config.mali.default_cash_code.clone()
+                                }
+                            });
+                        let accounts_snapshot = self.config.mali.cached_cash_accounts.clone();
+                        egui::ComboBox::from_id_salt("mali_default_cash_combo")
+                            .selected_text(mono(&selected_label, 11.8, t.ink))
+                            .width(320.0)
+                            .show_ui(ui, |ui| {
+                                for acc in &accounts_snapshot {
+                                    let opt_label = format!("{} - {}", acc.code, acc.name);
+                                    if ui
+                                        .selectable_label(
+                                            self.config.mali.default_cash_code == acc.code,
+                                            opt_label,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.config.mali.default_cash_code = acc.code.clone();
+                                        *should_save = true;
+                                    }
+                                }
+                            });
+                    }
+                });
+
+                ui.add_space(10.0);
+                paint_hairline(ui, t.line);
+                ui.add_space(8.0);
+
+                ui.label(t.semibold(
+                    "Koordinasi WhatsApp Guru (Anti Kirim Ganda)",
+                    12.2,
+                    t.ink,
+                ));
+                ui.add_space(4.0);
+                for wa_mode in [
+                    MaliWaMode::ViaMaliServer,
+                    MaliWaMode::ViaLocalWaha,
+                    MaliWaMode::Disabled,
+                ] {
+                    if ux_radio(
+                        ui,
+                        self.config.mali.wa_mode == wa_mode,
+                        wa_mode.label(),
+                        t,
+                        rm,
+                    )
+                    .clicked()
+                    {
+                        self.config.mali.wa_mode = wa_mode;
+                        *should_save = true;
+                    }
+                    ui.add_space(2.0);
+                }
+            });
+    }
+
     fn render_waha_send_modal(&mut self, ctx: &egui::Context, t: &UxTokens) {
         let mut close_clicked = false;
         let mut open_waha_settings = false;
@@ -5735,6 +6664,8 @@ impl eframe::App for ResitRapihApp {
             || self.waha_modal.sending_in_progress
             || self.waha_retry_in_progress
             || matches!(self.waha_test_state, WahaTestState::Testing)
+            || self.mali_push_in_progress
+            || matches!(self.mali_state, MaliStatusState::Working(_))
         {
             ctx.request_repaint_after(Duration::from_millis(250));
         }

@@ -509,6 +509,15 @@ fn headless_egui_renders_light_dark_empty_loaded_inspector_and_settings() {
             app.render_ui(ctx);
         });
 
+        // 4b. Settings modal Tab 5 (Integrasi Mali)
+        app.config.mali.enabled = true;
+        app.config.mali.api_token = "mali_rr_headless_test".to_string();
+        app.items[0].mali_synced = Some("Fiş Mali #512".to_string());
+        app.settings_tab = SettingsTab::MaliIntegration;
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            app.render_ui(ctx);
+        });
+
         // 5. Post-rename Kirim Resit Yuran ke Guru modal (configured & unconfigured)
         app.settings_open = false;
         app.push_test_item(
@@ -1907,4 +1916,383 @@ fn waha_seven_layer_antiban_engine_all_layers_end_to_end() {
     let reloaded = WahaLedger::load_from(&ledger_path);
     assert!(reloaded.verified_jids.contains("60123456789@c.us"));
     assert!(reloaded.pending_or_failed_count() >= 4);
+}
+
+#[test]
+fn mali_bridge_v1_end_to_end_ping_bootstrap_push_and_redaction() {
+    use resit_rapih::config::{MaliConfig, MaliPostMode, MaliWaMode, DEFAULT_MALI_BASE_URL};
+    use resit_rapih::mali_sync::{
+        apply_mali_student_cache, fetch_mali_bootstrap, merge_bootstrap_into_config,
+        push_item_to_mali, test_mali_connection, MaliPushJob, MaliPushOutcome,
+    };
+
+    // 1. Old config.json without "mali" deserializes cleanly with defaults
+    let legacy_json = r#"{"template":"{date}_{vendor}_{amount}","theme":"Light"}"#;
+    let legacy_cfg: AppConfig = serde_json::from_str(legacy_json).unwrap();
+    assert!(!legacy_cfg.mali.enabled);
+    assert_eq!(legacy_cfg.mali.base_url, DEFAULT_MALI_BASE_URL);
+    assert_eq!(legacy_cfg.mali.post_mode, MaliPostMode::CreateFis);
+    assert_eq!(legacy_cfg.mali.wa_mode, MaliWaMode::ViaMaliServer);
+    assert!(legacy_cfg.mali.auto_push_after_rename);
+    assert!(legacy_cfg.mali.push_bills_as_draft);
+    assert!(legacy_cfg.mali.backup_gdrive);
+
+    // 2. Spin up mock Mali HTTP server
+    // Expected requests:
+    //   1. GET /api/bridge/v1/ping (valid token) -> 200 OK
+    //   2. GET /api/bridge/v1/ping (invalid token echoing secret) -> 401 Unauthorized
+    //   3. GET /api/bridge/v1/bootstrap -> 200 OK
+    //   4. POST /api/bridge/v1/resit/push -> 201 Created (voucher_id: 512)
+    //   5. POST /api/bridge/v1/resit/push (duplicate) -> 200 OK (deduplicated: true)
+    //   6. POST /api/bridge/v1/bill/push -> 201 Created (draft_id: 19)
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    #[derive(Debug, Clone)]
+    struct MockReq {
+        method: String,
+        path: String,
+        auth: Option<String>,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    }
+    let captured: Arc<Mutex<Vec<MockReq>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = Arc::clone(&captured);
+
+    let handle = thread::spawn(move || {
+        let mut resit_push_calls = 0usize;
+        for _ in 0..6 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end: Option<usize> = None;
+            let mut content_length = 0usize;
+
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let hdr = String::from_utf8_lossy(&buf[..pos]);
+                                for line in hdr.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            content_length = v.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(h_end) = header_end {
+                            if buf.len() >= h_end + content_length {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            let h_end = header_end.unwrap_or(buf.len());
+            let head_str = String::from_utf8_lossy(&buf[..h_end]);
+            let mut lines = head_str.lines();
+            let req_line = lines.next().unwrap_or("");
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts.next().unwrap_or("").to_string();
+            let mut auth = None;
+            let mut content_type = None;
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("authorization") {
+                        auth = Some(v.trim().to_string());
+                    } else if k.trim().eq_ignore_ascii_case("content-type") {
+                        content_type = Some(v.trim().to_string());
+                    }
+                }
+            }
+            let body = buf[h_end..].to_vec();
+            cap_clone.lock().unwrap().push(MockReq {
+                method,
+                path: path.clone(),
+                auth: auth.clone(),
+                content_type,
+                body,
+            });
+
+            let (status, resp_body) = if path == "/api/bridge/v1/ping" {
+                if auth.as_deref() == Some("Bearer mali_rr_test_secret_999") {
+                    (
+                        "HTTP/1.1 200 OK",
+                        r#"{"ok":true,"app":"mali","version":"1.2","user":"bendahara","currency":"RM","waha_configured":true,"gdrive_connected":true}"#,
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 401 Unauthorized",
+                        r#"{"ok":false,"error":"invalid_token","message":"Token mali_rr_bad_secret_123 ditolak"}"#,
+                    )
+                }
+            } else if path == "/api/bridge/v1/bootstrap" {
+                (
+                    "HTTP/1.1 200 OK",
+                    r#"{
+                        "ok": true,
+                        "user": "bendahara",
+                        "currency": "RM",
+                        "students": [
+                            {"id": 11, "name": "Ahmad Fauzi", "guardian": "Ustaz Mahmud", "teacher_id": 1, "monthly_fee": 15000, "egitim_fee": 30000, "start_month": 1, "end_month": 12},
+                            {"id": 12, "name": "Zainab Kareem", "guardian": "Ustaz Mahmud", "teacher_id": 1, "monthly_fee": 15000, "egitim_fee": 30000, "start_month": 1, "end_month": 12}
+                        ],
+                        "teachers": [
+                            {"id": 1, "name": "Ustaz Mahmud", "phone": "+60123456789", "wa_chat_id": "60123456789@c.us", "wa_verified": true}
+                        ],
+                        "guardian_aliases": [
+                            {"id": 1, "sender_keyword": "MOHD FAIZAL", "student_id": 11, "student_name": "Ahmad Fauzi", "note": "Kelas 4A"}
+                        ],
+                        "cash_accounts": [
+                            {"code": "100.01", "name": "KASA RM"},
+                            {"code": "102.01.01", "name": "MAYBANK"}
+                        ]
+                    }"#,
+                )
+            } else if path == "/api/bridge/v1/resit/push" {
+                resit_push_calls += 1;
+                if resit_push_calls == 1 {
+                    (
+                        "HTTP/1.1 201 Created",
+                        r#"{"ok":true,"deduplicated":false,"post_mode":"fis","receipt_id":42,"voucher_id":512,"draft_id":null,"belge_no":"MAH-2026-088","renamed_filename":"2026-11-27_MadrasahAlHikmah_RM150.pdf","total_amount_sen":15000,"wa_status":"pending","gdrive_status":"ok"}"#,
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 200 OK",
+                        r#"{"ok":true,"deduplicated":true,"receipt_id":42,"voucher_id":512,"renamed_filename":"2026-11-27_MadrasahAlHikmah_RM150.pdf"}"#,
+                    )
+                }
+            } else if path == "/api/bridge/v1/bill/push" {
+                (
+                    "HTTP/1.1 201 Created",
+                    r#"{"ok":true,"deduplicated":false,"receipt_id":43,"draft_id":19,"expense_code":"630.01.01","cash_code":"102.01.01","renamed_filename":"2026-11-25_TNB_RM485.pdf","total_amount_sen":48500,"review_url":"/fis?draft=19"}"#,
+                )
+            } else {
+                (
+                    "HTTP/1.1 404 Not Found",
+                    r#"{"ok":false,"error":"not_found"}"#,
+                )
+            };
+
+            let resp = format!(
+                "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let mut cfg = AppConfig::default();
+    // Seed a custom local teacher to prove bootstrap merge is non-destructive
+    cfg.teachers.push(TeacherContact {
+        name: "Ustazah Lokal".into(),
+        phone: "081299998888".into(),
+        student_keywords: "Kelas 1C".into(),
+    });
+    cfg.mali = MaliConfig {
+        enabled: true,
+        base_url: format!("http://{addr}"),
+        api_token: "mali_rr_test_secret_999".into(),
+        ..Default::default()
+    };
+
+    // Req 1: Ping success
+    let ping = test_mali_connection(&cfg.mali).unwrap();
+    assert_eq!(ping.user, "bendahara");
+    assert!(ping.waha_configured);
+    assert!(ping.gdrive_connected);
+    assert!(ping.summary.contains("Mali v1.2"));
+
+    // Req 2: Ping 401 error redacts token
+    let mut bad_mali = cfg.mali.clone();
+    bad_mali.api_token = "mali_rr_bad_secret_123".into();
+    let err = test_mali_connection(&bad_mali).unwrap_err();
+    assert!(!err.contains("mali_rr_bad_secret_123"));
+    assert!(err.contains("<REDACTED>"));
+
+    // Req 3: Bootstrap pull + non-destructive merge
+    let bootstrap = fetch_mali_bootstrap(&cfg.mali).unwrap();
+    let stats = merge_bootstrap_into_config(&mut cfg, &bootstrap);
+    assert_eq!(stats.students_count, 2);
+    assert_eq!(stats.cash_accounts_count, 2);
+    assert_eq!(cfg.mali.default_cash_code, "102.01.01");
+    assert_eq!(cfg.teachers.len(), 2); // Ustazah Lokal preserved + Ustaz Mahmud added
+    assert!(cfg.teachers.iter().any(|t| t.name == "Ustazah Lokal"));
+    let mahmud = cfg
+        .teachers
+        .iter()
+        .find(|t| t.name == "Ustaz Mahmud")
+        .unwrap();
+    assert!(mahmud.student_keywords.contains("Ahmad Fauzi"));
+    assert!(mahmud.student_keywords.contains("Zainab Kareem"));
+    assert!(cfg
+        .guardian_mappings
+        .iter()
+        .any(|g| g.sender_keyword == "MOHD FAIZAL" && g.student_name == "Ahmad Fauzi"));
+
+    // Verify offline cached student matching picks up synced student
+    let mut offline_parsed = ParsedReceipt {
+        date: "2026-11-27".into(),
+        vendor: "Maybank".into(),
+        amount: "RM150".into(),
+        currency: "RM".into(),
+        category: "Bank".into(),
+        ..Default::default()
+    };
+    assert!(apply_mali_student_cache(
+        &mut offline_parsed,
+        "MAYBANK TRANSFER\nREF: Yuran Nov Zainab Kareem\nRM 150.00",
+        &cfg.mali.cached_students,
+    ));
+    assert_eq!(offline_parsed.student_name, "Zainab Kareem");
+    assert!(offline_parsed.is_student_fee);
+
+    // Prepare real temporary PDF files for multipart push
+    let dir = tempdir().unwrap();
+    let fee_pdf = dir.path().join("2026-11-27_MadrasahAlHikmah_RM150.pdf");
+    let bill_pdf = dir.path().join("2026-11-25_TNB_RM485.pdf");
+    fs::write(&fee_pdf, b"%PDF-1.4\nresit-yuran-ahmad-fauzi").unwrap();
+    fs::write(&bill_pdf, b"%PDF-1.4\nbil-tnb-rm485").unwrap();
+
+    // Req 4: Student fee push (201 Created -> Fis Mali #512)
+    let fee_job = MaliPushJob {
+        item_id: 7,
+        file_path: fee_pdf.clone(),
+        filename: "2026-11-27_MadrasahAlHikmah_RM150.pdf".into(),
+        parsed: ParsedReceipt {
+            date: "2026-11-27".into(),
+            vendor: "MadrasahAlHikmah".into(),
+            amount: "RM150".into(),
+            currency: "RM".into(),
+            invoice: "MAH-2026-088".into(),
+            category: "Yuran Siswa".into(),
+            is_student_fee: true,
+            student_name: "Ahmad Fauzi".into(),
+            ..Default::default()
+        },
+        raw_text: "RESIT YURAN\nNama Murid: Ahmad Fauzi\nRM 150.00".into(),
+        wa_already_sent: false,
+        wa_as_doc: false,
+        is_manual: false,
+    };
+    let out1 = push_item_to_mali(&cfg.mali, &fee_job).unwrap();
+    assert_eq!(
+        out1,
+        MaliPushOutcome::Pushed {
+            badge_label: "Fiş Mali #512".into(),
+            detail_msg: "Tercatat di Mali sebagai Fiş #512.".into(),
+            deduplicated: false,
+            voucher_id: Some(512),
+            draft_id: None,
+            receipt_id: Some(42),
+            wa_status: Some("pending".into()),
+        }
+    );
+
+    // Req 5: Duplicate fee push (200 OK -> Sudah di Mali (Fiş #512))
+    let out_dup = push_item_to_mali(&cfg.mali, &fee_job).unwrap();
+    assert!(matches!(
+        out_dup,
+        MaliPushOutcome::Pushed {
+            deduplicated: true,
+            ref badge_label,
+            ..
+        } if badge_label == "Sudah di Mali (Fiş #512)"
+    ));
+
+    // Req 6: Utility bill push (201 Created -> Draft Mali #19)
+    let bill_job = MaliPushJob {
+        item_id: 8,
+        file_path: bill_pdf,
+        filename: "2026-11-25_TNB_RM485.pdf".into(),
+        parsed: ParsedReceipt {
+            date: "2026-11-25".into(),
+            vendor: "TNB".into(),
+            amount: "RM485".into(),
+            currency: "RM".into(),
+            invoice: "TNB-5382910".into(),
+            category: "Listrik".into(),
+            is_student_fee: false,
+            student_name: String::new(),
+            ..Default::default()
+        },
+        raw_text: "TENAGA NASIONAL BERHAD\nRM 485.00".into(),
+        wa_already_sent: false,
+        wa_as_doc: false,
+        is_manual: false,
+    };
+    let out_bill = push_item_to_mali(&cfg.mali, &bill_job).unwrap();
+    assert!(matches!(
+        out_bill,
+        MaliPushOutcome::Pushed {
+            deduplicated: false,
+            draft_id: Some(19),
+            ref badge_label,
+            ..
+        } if badge_label == "Draft Mali #19"
+    ));
+
+    // Client-side RM guard: Rupiah receipt skips cleanly without network request
+    let idr_job = MaliPushJob {
+        item_id: 9,
+        file_path: fee_pdf,
+        filename: "2026-11-27_Indomaret_Rp125000.pdf".into(),
+        parsed: ParsedReceipt {
+            date: "2026-11-27".into(),
+            vendor: "Indomaret".into(),
+            amount: "Rp125000".into(),
+            currency: "Rp".into(),
+            category: "Belanja".into(),
+            ..Default::default()
+        },
+        raw_text: "INDOMARET Rp 125.000".into(),
+        wa_already_sent: false,
+        wa_as_doc: false,
+        is_manual: true,
+    };
+    assert_eq!(
+        push_item_to_mali(&cfg.mali, &idr_job).unwrap(),
+        MaliPushOutcome::SkippedNonRm {
+            currency: "Rp".into()
+        }
+    );
+
+    handle.join().unwrap();
+
+    // Inspect recorded multipart payload on Req 4
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 6);
+    assert_eq!(reqs[3].method, "POST");
+    assert_eq!(reqs[3].path, "/api/bridge/v1/resit/push");
+    assert_eq!(
+        reqs[3].auth.as_deref(),
+        Some("Bearer mali_rr_test_secret_999")
+    );
+    let ct = reqs[3].content_type.as_deref().unwrap_or("");
+    assert!(ct.starts_with("multipart/form-data; boundary="));
+    let body_str = String::from_utf8_lossy(&reqs[3].body);
+    assert!(body_str.contains("%PDF-1.4\nresit-yuran-ahmad-fauzi"));
+    assert!(body_str.contains(r#""student_id":11"#));
+    assert!(body_str.contains(r#""total_amount_sen":15000"#));
+    assert!(body_str.contains(r#""wa_already_sent":false"#));
+    assert!(body_str.contains(r#""enqueue_wa":true"#));
+    assert!(body_str.contains(r#""cash_code":"102.01.01""#));
+
+    // Inspect recorded bill payload on Req 6
+    assert_eq!(reqs[5].path, "/api/bridge/v1/bill/push");
+    let bill_str = String::from_utf8_lossy(&reqs[5].body);
+    assert!(bill_str.contains(r#""total_amount_sen":48500"#));
+    assert!(bill_str.contains(r#""category":"Listrik""#));
+    assert!(bill_str.contains(r#""vendor":"TNB""#));
 }

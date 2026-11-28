@@ -3,6 +3,7 @@ pub mod duplicates;
 pub mod exporter;
 pub mod extractor;
 pub mod lucian_ui;
+pub mod mali_sync;
 pub mod parser;
 pub mod platform;
 pub mod renamer;

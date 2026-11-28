@@ -1,10 +1,15 @@
 use eframe::egui;
 use image::RgbaImage;
-use resit_rapih::config::{AppConfig, GuardianMapping, TeacherContact, ThemeMode};
+use resit_rapih::config::{
+    AppConfig, GuardianMapping, MaliCashAccount, MaliPostMode, MaliStudentCache, MaliWaMode,
+    TeacherContact, ThemeMode,
+};
 use resit_rapih::extractor::{ExtractionSource, ThumbnailData};
 use resit_rapih::parser::ParsedReceipt;
 use resit_rapih::platform::generate_app_icon;
-use resit_rapih::ui::{ItemStatus, QueueItem, ResitRapihApp, SettingsTab, WahaTestState};
+use resit_rapih::ui::{
+    ItemStatus, MaliStatusState, QueueItem, ResitRapihApp, SettingsTab, WahaTestState,
+};
 use resit_rapih::waha::{now_epoch_secs, WahaHistoryEntry, WahaHistoryStatus};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -117,6 +122,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            mali_synced: None,
             file_sha256: "a1b2c3d40001".into(),
             duplicate_of: None,
         },
@@ -145,6 +151,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            mali_synced: None,
             file_sha256: "a1b2c3d40002".into(),
             duplicate_of: None,
         },
@@ -173,6 +180,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            mali_synced: None,
             file_sha256: "a1b2c3d40003".into(),
             duplicate_of: None,
         },
@@ -201,6 +209,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            mali_synced: None,
             file_sha256: "a1b2c3d40004".into(),
             duplicate_of: None,
         },
@@ -229,6 +238,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: false,
             status: ItemStatus::NeedsReview("Perlu cek: nominal belum terbaca".into()),
             wa_sent_to: None,
+            mali_synced: None,
             file_sha256: "a1b2c3d40005".into(),
             duplicate_of: None,
         },
@@ -257,6 +267,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: true,
             status: ItemStatus::Ready,
             wa_sent_to: None,
+            mali_synced: None,
             file_sha256: "a1b2c3d40001".into(),
             duplicate_of: None,
         },
@@ -285,6 +296,7 @@ fn populate_demo_items(app: &mut ResitRapihApp) {
             selected: false,
             status: ItemStatus::Renamed,
             wa_sent_to: Some("Ustaz Mahmud".into()),
+            mali_synced: Some("Fiş Mali #512".into()),
             file_sha256: "a1b2c3d40007".into(),
             duplicate_of: None,
         },
@@ -400,6 +412,52 @@ fn configure_demo_waha(app: &mut ResitRapihApp) {
     ];
 }
 
+fn configure_demo_mali(app: &mut ResitRapihApp) {
+    app.config.mali.enabled = true;
+    app.config.mali.base_url = "https://mali.makeapp.biz.id".to_string();
+    app.config.mali.api_token = "mali_rr_demo_live_token_hidden_2026".to_string();
+    app.config.mali.auto_push_after_rename = true;
+    app.config.mali.push_bills_as_draft = true;
+    app.config.mali.backup_gdrive = true;
+    app.config.mali.post_mode = MaliPostMode::CreateFis;
+    app.config.mali.wa_mode = MaliWaMode::ViaMaliServer;
+    app.config.mali.default_cash_code = "102.01.01".to_string();
+    app.config.mali.last_sync_summary =
+        "Tersinkron: 42 murid · 3 guru · 2 wali · 3 akun kas/bank".to_string();
+    app.config.mali.cached_cash_accounts = vec![
+        MaliCashAccount {
+            code: "102.01.01".to_string(),
+            name: "MAYBANK".to_string(),
+        },
+        MaliCashAccount {
+            code: "100.01".to_string(),
+            name: "KASA RM".to_string(),
+        },
+        MaliCashAccount {
+            code: "102.01.02".to_string(),
+            name: "CIMB ISLAMIC".to_string(),
+        },
+    ];
+    app.config.mali.cached_students = (1..=42)
+        .map(|i| MaliStudentCache {
+            id: i,
+            name: if i == 1 {
+                "Ahmad Fauzi".to_string()
+            } else {
+                format!("Murid Demo {i:02}")
+            },
+            guardian: "Ustaz Mahmud".to_string(),
+            teacher_id: Some(1),
+            monthly_fee_sen: 15000,
+            egitim_fee_sen: 30000,
+        })
+        .collect();
+    app.mali_state = MaliStatusState::Ok(
+        "Terhubung ke Mali v1.2 (akun: bendahara) · WAHA Server: Aktif · Google Drive: Aktif"
+            .to_string(),
+    );
+}
+
 struct ShotHarness {
     inner: ResitRapihApp,
     stage: usize,
@@ -412,11 +470,12 @@ impl ShotHarness {
     fn configure_stage(&mut self) {
         match self.stage {
             0 => {
-                // Stage 0: Loaded Light theme ("Kertas Struk") + Inspector open + Live Totals + Duplicate pill
+                // Stage 0: Loaded Light theme ("Kertas Struk") + Inspector open + Live Totals + Duplicate pill + Mali badge
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.settings_open = false;
                 self.inner.waha_modal.open = false;
                 configure_demo_waha(&mut self.inner);
+                configure_demo_mali(&mut self.inner);
                 populate_demo_items(&mut self.inner);
             }
             1 => {
@@ -446,6 +505,7 @@ impl ShotHarness {
                 self.inner.config.theme = ThemeMode::Light;
                 self.inner.settings_open = false;
                 configure_demo_waha(&mut self.inner);
+                configure_demo_mali(&mut self.inner);
                 populate_demo_items(&mut self.inner);
                 self.inner.selected_item_id = Some(7);
                 self.inner.open_waha_send_modal_for_items(&[7]);
@@ -473,6 +533,15 @@ impl ShotHarness {
                 self.inner.settings_tab = SettingsTab::WahaHistory;
                 self.inner.settings_open = true;
             }
+            8 => {
+                // Stage 8: Settings modal Tab 5 (Integrasi Mali)
+                self.inner.config.theme = ThemeMode::Light;
+                self.inner.waha_modal.open = false;
+                configure_demo_waha(&mut self.inner);
+                configure_demo_mali(&mut self.inner);
+                self.inner.settings_tab = SettingsTab::MaliIntegration;
+                self.inner.settings_open = true;
+            }
             _ => {}
         }
     }
@@ -486,7 +555,8 @@ impl ShotHarness {
             4 => "resit-rapih-waha-send.png",
             5 => "resit-rapih-waha-settings.png",
             6 => "resit-rapih-folders.png",
-            _ => "resit-rapih-waha-history.png",
+            7 => "resit-rapih-waha-history.png",
+            _ => "resit-rapih-mali-sync.png",
         }
     }
 }
@@ -519,7 +589,7 @@ impl eframe::App for ShotHarness {
             self.stage += 1;
             self.frames_in_stage = 0;
             self.waiting_shot = false;
-            if self.stage >= 8 {
+            if self.stage >= 9 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }

@@ -1,6 +1,6 @@
-# ResitRapih (v1.2.0)
+# ResitRapih (v1.3.0)
 
-Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama file & folder arsipnya secara otomatis, mengekspor rekap Excel (`.xlsx`) & CSV, serta mengirim konfirmasi ke **Guru via WAHA (WhatsApp HTTP API)** dengan **Mesin Proteksi Anti-Ban 7 Lapis**.
+Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama file & folder arsipnya secara otomatis, mengekspor rekap Excel (`.xlsx`) & CSV, terhubung 2 arah dengan aplikasi pembukuan **Mali (`https://mali.makeapp.biz.id`)**, serta mengirim konfirmasi ke **Guru via WAHA (WhatsApp HTTP API)** dengan **Mesin Proteksi Anti-Ban 7 Lapis**.
 
 > **Unduh Langsung (Windows 10/11 64-bit)**: Ambil file tunggal [`ResitRapih.exe`](https://github.com/Fakeriz/resit-rapih/releases/latest) pada halaman **Releases** (tanpa instalasi dan tanpa DLL tambahan).
 
@@ -8,23 +8,30 @@ Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk
 
 ## Tangkapan Layar Antarmuka
 
-| Kirim Resit Yuran ke Guru via WAHA (Anti-Ban Aktif) | Pengaturan WAHA, Anti-Ban 7 Lapis & Pemetaan Wali |
+| Integrasi Pembukuan Mali (Sinkron 2 Arah) | Kirim Resit Yuran ke Guru via WAHA (Anti-Ban Aktif) |
 | --- | --- |
-| ![Kirim Resit via WAHA](docs/resit-rapih-waha-send.png) | ![Pengaturan WAHA dan Anti-Ban](docs/resit-rapih-waha-settings.png) |
+| ![Integrasi Pembukuan Mali](docs/resit-rapih-mali-sync.png) | ![Kirim Resit via WAHA](docs/resit-rapih-waha-send.png) |
 
-| Riwayat WAHA & Kesehatan Anti-Ban | Pengaturan Folder, Ekspor & Explorer |
+| Pengaturan WAHA, Anti-Ban 7 Lapis & Pemetaan Wali | Riwayat WAHA & Kesehatan Anti-Ban |
 | --- | --- |
-| ![Riwayat WAHA dan Anti-Ban](docs/resit-rapih-waha-history.png) | ![Pengaturan Folder dan Ekspor](docs/resit-rapih-folders.png) |
+| ![Pengaturan WAHA dan Anti-Ban](docs/resit-rapih-waha-settings.png) | ![Riwayat WAHA dan Anti-Ban](docs/resit-rapih-waha-history.png) |
 
-| Tema Gelap (Meja Malam) | Pengaturan OCR & AI Vision |
+| Pengaturan Folder, Ekspor & Explorer | Tema Gelap (Meja Malam) |
 | --- | --- |
-| ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) | ![Pengaturan OCR dan AI Vision](docs/resit-rapih-settings.png) |
+| ![Pengaturan Folder dan Ekspor](docs/resit-rapih-folders.png) | ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) |
 
-| Halaman Awal Dropzone & Tempel Clipboard | |
+| Pengaturan OCR & AI Vision | Halaman Awal Dropzone & Tempel Clipboard |
 | --- | --- |
-| ![Halaman Dropzone](docs/resit-rapih-empty.png) | |
+| ![Pengaturan OCR dan AI Vision](docs/resit-rapih-settings.png) | ![Halaman Dropzone](docs/resit-rapih-empty.png) |
 
-## Fitur Utama (v1.2.0)
+## Fitur Utama (v1.3.0)
+
+- **Integrasi Akuntansi Mali 2 Arah (`https://mali.makeapp.biz.id`)**:
+  - **Tarik Data Master (`Sinkron Data dari Mali`)**: Menarik daftar **murid aktif**, **guru**, **alias pengirim/wali**, dan **akun kas/bank leaf** (`102.01.01 - MAYBANK`, `100.01 - KASA RM`, dll.) secara non-destruktif tanpa menghapus daftar guru lokal. Cache murid juga otomatis meningkatkan akurasi deteksi nama siswa saat pemindaian OCR offline.
+  - **Kirim Resit Yuran Siswa (`RM`/`MYR`)**: Otomatis atau 1 klik (`Kirim ke Mali` / `Kirim RM ke Mali`) mengunggah file + metadata ke Mali untuk membuat **Fiş seimbang** (`Fiş Mali #512`) atau **Draft Fiş** (`Draft Mali #18`), mengarsipkan ke Mali & Google Drive, serta mencatat statusnya pada lencana tabel dan Inspektor Dokumen.
+  - **Kirim Tagihan Umum (`RM`/`MYR`) sebagai Draft Fiş**: Tagihan utilitas & operasional (`Listrik`, `Internet`, `Air`, `BBM`, `Belanja`, dll.) bermata uang RM dikirim sebagai **Draft Fiş** seimbang di Mali untuk tinjauan bendahara. Dokumen non-RM (`Rp`, `USD`, dll.) dilewati secara aman agar tidak mencampuri buku RM.
+  - **Anti Kirim Ganda WhatsApp (`wa_already_sent`)**: Pilih mode *Antrean Anti-Ban Server Mali (Rekomendasi)* agar resit yuran RM diteruskan otomatis oleh server Mali tanpa memunculkan popup WAHA desktop ganda.
+  - **Cara Membuat Token API (`mali_rr_...`)**: Masuk ke web Mali -> buka halaman **Profil & Keamanan** -> buat **Token API Scoped** baru (`resit:sync`, `resit:push`, `bill:push`) -> salin dan tempel ke tab **Pengaturan -> Integrasi Mali** di ResitRapih, lalu klik **Tes Koneksi** dan **Sinkron Data dari Mali**.
 
 - **Deteksi Otomatis Multi-Format & Tempel Clipboard (`Ctrl+V`)**:
   - **PDF Digital & PDF Hasil Scan**: Mengekstrak teks PDF langsung atau mengekstrak gambar tertanam (`DCTDecode` / `FlateDecode`) lalu membacanya dengan OCR.

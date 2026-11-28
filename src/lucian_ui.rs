@@ -367,6 +367,7 @@ pub enum UxIcon {
     Download,
     Shield,
     History,
+    CloudSync,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: UxIcon, color: Color32) {
@@ -640,6 +641,30 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: UxIcon, color: Color32) {
             painter.line_segment([p(0.18, 0.42), p(0.36, 0.36)], stroke);
             painter.line_segment([p(0.50, 0.32), p(0.50, 0.52)], stroke);
             painter.line_segment([p(0.50, 0.52), p(0.64, 0.60)], stroke);
+        }
+        UxIcon::CloudSync => {
+            // Geometric cloud outline with upward sync arrow
+            let cloud = vec![
+                p(0.28, 0.72),
+                p(0.18, 0.70),
+                p(0.13, 0.60),
+                p(0.16, 0.48),
+                p(0.26, 0.43),
+                p(0.32, 0.28),
+                p(0.47, 0.20),
+                p(0.63, 0.24),
+                p(0.71, 0.38),
+                p(0.82, 0.43),
+                p(0.87, 0.55),
+                p(0.83, 0.68),
+                p(0.72, 0.72),
+            ];
+            painter.add(Shape::line(cloud, stroke));
+            painter.line_segment([p(0.50, 0.84), p(0.50, 0.48)], stroke);
+            painter.add(Shape::line(
+                vec![p(0.37, 0.60), p(0.50, 0.47), p(0.63, 0.60)],
+                stroke,
+            ));
         }
     }
 }

@@ -111,6 +111,11 @@ pub fn extract_document(path: &Path, config: &AppConfig) -> Result<ExtractionOut
         &outcome.raw_text,
         &config.guardian_mappings,
     );
+    crate::mali_sync::apply_mali_student_cache(
+        &mut outcome.parsed,
+        &outcome.raw_text,
+        &config.mali.cached_students,
+    );
     Ok(outcome)
 }
 
