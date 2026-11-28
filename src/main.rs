@@ -18,6 +18,7 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([1240.0, 760.0])
         .with_min_inner_size([960.0, 600.0])
         .with_drag_and_drop(true)
+        .with_transparent(true)
         .with_icon(icon);
 
     let options = eframe::NativeOptions {

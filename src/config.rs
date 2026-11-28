@@ -11,12 +11,17 @@ pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
 pub const DEFAULT_WAHA_SESSION: &str = "default";
 pub const DEFAULT_WAHA_CAPTION_TEMPLATE: &str = "Assalamualaikum {guru},\nBerikut konfirmasi resit yuran siswa:\nNama Siswa: {student}\nTanggal: {date}\nJumlah: {amount}\nNo. Resit: {invoice}\nFile: {filename}\nTerima kasih.";
 pub const DEFAULT_MALI_BASE_URL: &str = "https://mali.makeapp.biz.id";
+pub const DEFAULT_GLASS_OPACITY_PCT: u8 = 82;
+pub const MIN_GLASS_OPACITY_PCT: u8 = 72;
+pub const MAX_GLASS_OPACITY_PCT: u8 = 94;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeMode {
     #[default]
     Light,
     Dark,
+    LightBlur,
+    DarkBlur,
 }
 
 impl ThemeMode {
@@ -24,14 +29,39 @@ impl ThemeMode {
         match self {
             ThemeMode::Light => "Kertas Struk (Terang)",
             ThemeMode::Dark => "Meja Malam (Gelap)",
+            ThemeMode::LightBlur => "Kaca Es (Terang Blur)",
+            ThemeMode::DarkBlur => "Kaca Malam (Gelap Blur)",
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::Dark | Self::DarkBlur)
+    }
+
+    pub fn is_blur(self) -> bool {
+        matches!(self, Self::LightBlur | Self::DarkBlur)
+    }
+
+    pub fn with_dark(self, dark: bool) -> Self {
+        match (dark, self.is_blur()) {
+            (false, false) => Self::Light,
+            (true, false) => Self::Dark,
+            (false, true) => Self::LightBlur,
+            (true, true) => Self::DarkBlur,
+        }
+    }
+
+    pub fn with_blur(self, blur: bool) -> Self {
+        match (self.is_dark(), blur) {
+            (false, false) => Self::Light,
+            (true, false) => Self::Dark,
+            (false, true) => Self::LightBlur,
+            (true, true) => Self::DarkBlur,
         }
     }
 
     pub fn toggle(self) -> Self {
-        match self {
-            ThemeMode::Light => ThemeMode::Dark,
-            ThemeMode::Dark => ThemeMode::Light,
-        }
+        self.with_dark(!self.is_dark())
     }
 }
 
@@ -306,6 +336,10 @@ fn default_subfolder_template() -> String {
     DEFAULT_SUBFOLDER_TEMPLATE.to_string()
 }
 
+fn default_glass_opacity_pct() -> u8 {
+    DEFAULT_GLASS_OPACITY_PCT
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -321,6 +355,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub auto_export_recap: bool,
     pub theme: ThemeMode,
+    #[serde(default = "default_glass_opacity_pct")]
+    pub glass_opacity_pct: u8,
     pub reduced_motion: bool,
     pub ocr_mode: OcrMode,
     pub ai_provider: AiProvider,
@@ -348,6 +384,7 @@ impl Default for AppConfig {
             scan_subfolders: false,
             auto_export_recap: true,
             theme: ThemeMode::Light,
+            glass_opacity_pct: DEFAULT_GLASS_OPACITY_PCT,
             reduced_motion: false,
             ocr_mode: OcrMode::OfflineOnly,
             ai_provider: AiProvider::Gemini,
@@ -391,11 +428,18 @@ impl AppConfig {
         Self::load_from(&Self::config_path())
     }
 
+    pub fn clamped_glass_opacity_pct(&self) -> u8 {
+        self.glass_opacity_pct
+            .clamp(MIN_GLASS_OPACITY_PCT, MAX_GLASS_OPACITY_PCT)
+    }
+
     pub fn load_from(path: &Path) -> Self {
-        match fs::read_to_string(path) {
+        let mut cfg: Self = match fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
             Err(_) => Self::default(),
-        }
+        };
+        cfg.glass_opacity_pct = cfg.clamped_glass_opacity_pct();
+        cfg
     }
 
     pub fn save(&self) -> Result<(), String> {

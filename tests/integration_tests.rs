@@ -2296,3 +2296,249 @@ fn mali_bridge_v1_end_to_end_ping_bootstrap_push_and_redaction() {
     assert!(bill_str.contains(r#""category":"Listrik""#));
     assert!(bill_str.contains(r#""vendor":"TNB""#));
 }
+
+#[test]
+fn blur_themes_meet_wcag_aa_contrast_over_black_and_white_wallpapers() {
+    use eframe::egui::Color32;
+    use resit_rapih::lucian_ui::{composite_over, contrast_ratio, lerp_color, UxTokens};
+
+    for theme in [ThemeMode::LightBlur, ThemeMode::DarkBlur] {
+        for pct in [72u8, 78, 82, 90, 94] {
+            let t = UxTokens::for_theme_with_opacity(theme, pct);
+            assert!(t.is_glass);
+            assert_ne!(t.glass_highlight, Color32::TRANSPARENT);
+
+            for bg in [Color32::BLACK, Color32::WHITE] {
+                let effective_surface = composite_over(t.surface, bg);
+                let ink_ratio = contrast_ratio(t.ink, effective_surface);
+                let ink2_ratio = contrast_ratio(t.ink_2, effective_surface);
+                let ink3_ratio = contrast_ratio(t.ink_3, effective_surface);
+
+                assert!(
+                    ink_ratio >= 7.0,
+                    "ink contrast too low ({ink_ratio:.2}) for {theme:?} at {pct}% over {bg:?}"
+                );
+                assert!(
+                    ink2_ratio >= 4.5,
+                    "ink_2 contrast too low ({ink2_ratio:.2}) for {theme:?} at {pct}% over {bg:?}"
+                );
+                assert!(
+                    ink3_ratio >= 4.5,
+                    "ink_3 contrast too low ({ink3_ratio:.2}) for {theme:?} at {pct}% over {bg:?}"
+                );
+            }
+
+            assert!(
+                contrast_ratio(t.accent_ink, t.accent) >= 4.5,
+                "accent_ink on accent contrast too low for {theme:?}"
+            );
+            assert!(
+                contrast_ratio(t.mint_fg, t.mint_bg) >= 4.5,
+                "mint badge contrast too low for {theme:?}"
+            );
+            assert!(
+                contrast_ratio(t.warn_fg, t.warn_bg) >= 4.5,
+                "warn badge contrast too low for {theme:?}"
+            );
+            assert!(
+                contrast_ratio(t.danger_fg, t.danger_bg) >= 4.5,
+                "danger badge contrast too low for {theme:?}"
+            );
+            assert!(
+                contrast_ratio(t.info_fg, t.info_bg) >= 4.5,
+                "info badge contrast too low for {theme:?}"
+            );
+        }
+    }
+
+    // Verify lerp_color preserves unmultiplied RGB without double premultiplication
+    let a = Color32::from_rgba_unmultiplied(240, 240, 240, 128);
+    let b = Color32::from_rgba_unmultiplied(240, 240, 240, 255);
+    let mid = lerp_color(a, b, 0.5);
+    let [mr, mg, mb, ma] = mid.to_srgba_unmultiplied();
+    assert!((236..=244).contains(&mr));
+    assert!((236..=244).contains(&mg));
+    assert!((236..=244).contains(&mb));
+    assert!((188..=195).contains(&ma));
+}
+
+#[test]
+fn theme_mode_helpers_and_backward_compatible_config_serde() {
+    use resit_rapih::config::{
+        DEFAULT_GLASS_OPACITY_PCT, MAX_GLASS_OPACITY_PCT, MIN_GLASS_OPACITY_PCT,
+    };
+
+    assert!(!ThemeMode::Light.is_dark());
+    assert!(!ThemeMode::Light.is_blur());
+    assert!(ThemeMode::Dark.is_dark());
+    assert!(!ThemeMode::Dark.is_blur());
+    assert!(!ThemeMode::LightBlur.is_dark());
+    assert!(ThemeMode::LightBlur.is_blur());
+    assert!(ThemeMode::DarkBlur.is_dark());
+    assert!(ThemeMode::DarkBlur.is_blur());
+
+    assert_eq!(ThemeMode::Light.with_blur(true), ThemeMode::LightBlur);
+    assert_eq!(ThemeMode::Dark.with_blur(true), ThemeMode::DarkBlur);
+    assert_eq!(ThemeMode::LightBlur.with_dark(true), ThemeMode::DarkBlur);
+    assert_eq!(ThemeMode::DarkBlur.with_dark(false), ThemeMode::LightBlur);
+    assert_eq!(ThemeMode::DarkBlur.with_blur(false), ThemeMode::Dark);
+    assert_eq!(ThemeMode::LightBlur.toggle(), ThemeMode::DarkBlur);
+    assert_eq!(ThemeMode::DarkBlur.toggle(), ThemeMode::LightBlur);
+
+    let dir = tempdir().unwrap();
+
+    // Legacy config without glass_opacity_pct loads default 82%
+    let legacy_path = dir.path().join("legacy_light.json");
+    fs::write(&legacy_path, r#"{"theme":"Light"}"#).unwrap();
+    let legacy_cfg = AppConfig::load_from(&legacy_path);
+    assert_eq!(legacy_cfg.theme, ThemeMode::Light);
+    assert_eq!(legacy_cfg.glass_opacity_pct, DEFAULT_GLASS_OPACITY_PCT);
+
+    // Round-trip LightBlur & DarkBlur
+    for (theme, expected_json) in [
+        (ThemeMode::LightBlur, "\"LightBlur\""),
+        (ThemeMode::DarkBlur, "\"DarkBlur\""),
+    ] {
+        let cfg_path = dir.path().join(format!("{theme:?}.json"));
+        let cfg = AppConfig {
+            theme,
+            glass_opacity_pct: 76,
+            ..Default::default()
+        };
+        cfg.save_to(&cfg_path).unwrap();
+        let raw = fs::read_to_string(&cfg_path).unwrap();
+        assert!(raw.contains(expected_json));
+        let reloaded = AppConfig::load_from(&cfg_path);
+        assert_eq!(reloaded.theme, theme);
+        assert_eq!(reloaded.glass_opacity_pct, 76);
+    }
+
+    // Out-of-range glass_opacity_pct clamps cleanly on load
+    let low_path = dir.path().join("low_opacity.json");
+    fs::write(&low_path, r#"{"theme":"DarkBlur","glass_opacity_pct":10}"#).unwrap();
+    assert_eq!(
+        AppConfig::load_from(&low_path).glass_opacity_pct,
+        MIN_GLASS_OPACITY_PCT
+    );
+
+    let high_path = dir.path().join("high_opacity.json");
+    fs::write(
+        &high_path,
+        r#"{"theme":"LightBlur","glass_opacity_pct":250}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        AppConfig::load_from(&high_path).glass_opacity_pct,
+        MAX_GLASS_OPACITY_PCT
+    );
+}
+
+#[test]
+fn win10_accent_color_packing_and_backdrop_mode_reduced_motion() {
+    use resit_rapih::platform::{pack_win10_accent_color, BackdropMode};
+
+    for dark in [false, true] {
+        for pct in [0u8, 50, 72, 82, 94, 100, 255] {
+            let packed = pack_win10_accent_color(dark, pct);
+            let alpha = (packed >> 24) & 0xFF;
+            assert!(
+                alpha >= 0x10,
+                "Win10 acrylic alpha byte must never be near-zero (got {alpha:#x})"
+            );
+            assert!(alpha <= 0x90);
+        }
+    }
+
+    assert_eq!(
+        BackdropMode::from_theme(ThemeMode::Light, false),
+        BackdropMode::SolidLight
+    );
+    assert_eq!(
+        BackdropMode::from_theme(ThemeMode::Dark, false),
+        BackdropMode::SolidDark
+    );
+    assert_eq!(
+        BackdropMode::from_theme(ThemeMode::LightBlur, false),
+        BackdropMode::BlurLight
+    );
+    assert_eq!(
+        BackdropMode::from_theme(ThemeMode::DarkBlur, false),
+        BackdropMode::BlurDark
+    );
+    // Reduced motion forces blur modes down to crisp solid equivalents
+    assert_eq!(
+        BackdropMode::from_theme(ThemeMode::LightBlur, true),
+        BackdropMode::SolidLight
+    );
+    assert_eq!(
+        BackdropMode::from_theme(ThemeMode::DarkBlur, true),
+        BackdropMode::SolidDark
+    );
+}
+
+#[test]
+fn headless_ui_renders_cleanly_in_light_blur_and_dark_blur_modes() {
+    use eframe::App as _;
+
+    let dir = tempdir().unwrap();
+    let cfg_path = dir.path().join("blur_ui_cfg.json");
+    let hist_path = dir.path().join("blur_ui_undo.json");
+
+    for theme in [ThemeMode::LightBlur, ThemeMode::DarkBlur] {
+        let cfg = AppConfig {
+            theme,
+            glass_opacity_pct: 78,
+            reduced_motion: false,
+            ..Default::default()
+        };
+        let mut app = ResitRapihApp::new_for_test(cfg, cfg_path.clone(), hist_path.clone());
+        app.push_test_item(
+            PathBuf::from("/tmp/2026-11-27_MadrasahAlHikmah_RM150.pdf"),
+            ParsedReceipt {
+                date: "2026-11-27".to_string(),
+                date_from_file_mtime: false,
+                vendor: "MadrasahAlHikmah".to_string(),
+                amount: "RM150".to_string(),
+                currency: "RM".to_string(),
+                invoice: "MAH-88".to_string(),
+                category: "Yuran Siswa".to_string(),
+                is_student_fee: true,
+                student_name: "Ahmad Fauzi".to_string(),
+            },
+            "RESIT YURAN\nNama Murid: Ahmad Fauzi\nRM 150".to_string(),
+        );
+        app.selected_item_id = Some(app.items[0].id);
+
+        // When native OS blur is not active, clear_color must stay opaque (alpha == 1.0)
+        let visuals = if theme.is_dark() {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        let cc = app.clear_color(&visuals);
+        assert!(
+            (cc[3] - 1.0).abs() < f32::EPSILON,
+            "clear_color alpha must be 1.0 without active native DWM blur (got {})",
+            cc[3]
+        );
+
+        let ctx = egui::Context::default();
+        for (w, h) in [(960.0_f32, 600.0_f32), (1240.0, 760.0)] {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(w, h),
+                )),
+                ..Default::default()
+            };
+            // Main workspace with inspector open
+            app.settings_open = false;
+            let _ = ctx.run(raw_input.clone(), |ctx| app.render_ui(ctx));
+
+            // Settings modal Tab 1 (Folder & Ekspor + Tema Kaca Transparan Blur)
+            app.settings_open = true;
+            app.settings_tab = SettingsTab::FolderAndArchive;
+            let _ = ctx.run(raw_input, |ctx| app.render_ui(ctx));
+        }
+    }
+}

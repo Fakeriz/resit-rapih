@@ -1,11 +1,221 @@
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ThemeMode, MAX_GLASS_OPACITY_PCT, MIN_GLASS_OPACITY_PCT};
 use crate::watcher::is_supported_receipt_file;
 use chrono::Local;
 use eframe::egui;
 use image::RgbaImage;
+use raw_window_handle::HasWindowHandle;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackdropMode {
+    SolidLight,
+    SolidDark,
+    BlurLight,
+    BlurDark,
+}
+
+impl BackdropMode {
+    pub fn from_theme(theme: ThemeMode, reduced_motion: bool) -> Self {
+        if reduced_motion {
+            if theme.is_dark() {
+                Self::SolidDark
+            } else {
+                Self::SolidLight
+            }
+        } else {
+            match theme {
+                ThemeMode::Light => Self::SolidLight,
+                ThemeMode::Dark => Self::SolidDark,
+                ThemeMode::LightBlur => Self::BlurLight,
+                ThemeMode::DarkBlur => Self::BlurDark,
+            }
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::SolidDark | Self::BlurDark)
+    }
+
+    pub fn is_blur(self) -> bool {
+        matches!(self, Self::BlurLight | Self::BlurDark)
+    }
+}
+
+/// Packs an AABBGGRR tint color for Windows 10 `ACCENT_ENABLE_ACRYLICBLURBEHIND`.
+/// Guarantees a non-zero alpha byte (`0x18..=0x90`) to avoid the Win10 DWM zero-alpha drag lag bug.
+pub fn pack_win10_accent_color(dark: bool, opacity_pct: u8) -> u32 {
+    let clamped = opacity_pct.clamp(MIN_GLASS_OPACITY_PCT, MAX_GLASS_OPACITY_PCT);
+    let span = (MAX_GLASS_OPACITY_PCT - MIN_GLASS_OPACITY_PCT) as f32;
+    let frac = (clamped - MIN_GLASS_OPACITY_PCT) as f32 / span;
+    let alpha = (0x24 as f32 + frac * (0x78 - 0x24) as f32)
+        .round()
+        .clamp(0x18 as f32, 0x90 as f32) as u32;
+    let bgr: u32 = if dark { 0x0016_100C } else { 0x00EE_F2F4 };
+    (alpha << 24) | bgr
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut core::ffi::c_void,
+    cb_data: usize,
+}
+
+#[cfg(windows)]
+fn apply_win10_accent_policy(
+    hwnd: windows::Win32::Foundation::HWND,
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+) -> bool {
+    use windows::core::{s, w};
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    const WCA_ACCENT_POLICY: u32 = 19;
+    type SetWcaFn = unsafe extern "system" fn(
+        windows::Win32::Foundation::HWND,
+        *mut WindowCompositionAttribData,
+    ) -> BOOL;
+
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
+            return false;
+        };
+        let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
+            return false;
+        };
+        let set_wca: SetWcaFn = std::mem::transmute(proc);
+        let mut policy = AccentPolicy {
+            accent_state,
+            accent_flags,
+            gradient_color,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: WCA_ACCENT_POLICY,
+            pv_data: (&mut policy as *mut AccentPolicy).cast::<core::ffi::c_void>(),
+            cb_data: std::mem::size_of::<AccentPolicy>(),
+        };
+        set_wca(hwnd, &mut data).as_bool()
+    }
+}
+
+/// Synchronizes native Windows 10/11 DWM Acrylic/Mica backdrop & dark titlebar with the active theme.
+/// Returns `true` when an OS translucent blur backdrop is actively attached to the window.
+pub fn sync_window_backdrop<W: HasWindowHandle>(
+    window: &W,
+    mode: BackdropMode,
+    opacity_pct: u8,
+) -> bool {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::RawWindowHandle;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
+            DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DWM_SYSTEMBACKDROP_TYPE,
+        };
+        use windows::Win32::UI::Controls::MARGINS;
+
+        let Ok(handle) = window.window_handle() else {
+            return false;
+        };
+        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+            return false;
+        };
+        let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
+
+        let dark_val: i32 = if mode.is_dark() { 1 } else { 0 };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                std::ptr::from_ref(&dark_val).cast::<core::ffi::c_void>(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+
+        if mode.is_blur() {
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            unsafe {
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+                let acrylic: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
+                if DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    std::ptr::from_ref(&acrylic).cast::<core::ffi::c_void>(),
+                    std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                )
+                .is_ok()
+                {
+                    return true;
+                }
+
+                let mica: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW;
+                if DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    std::ptr::from_ref(&mica).cast::<core::ffi::c_void>(),
+                    std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                )
+                .is_ok()
+                {
+                    return true;
+                }
+            }
+
+            let tint = pack_win10_accent_color(mode.is_dark(), opacity_pct);
+            apply_win10_accent_policy(hwnd, 4, 2, tint)
+        } else {
+            unsafe {
+                let none: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    std::ptr::from_ref(&none).cast::<core::ffi::c_void>(),
+                    std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                );
+            }
+            let _ = apply_win10_accent_policy(hwnd, 0, 0, 0);
+            let margins = MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 0,
+                cyBottomHeight: 0,
+            };
+            unsafe {
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+            }
+            false
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (window, mode, opacity_pct);
+        false
+    }
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;

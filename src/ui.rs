@@ -1,7 +1,7 @@
 use crate::config::{
     AiProvider, AntiBanPreset, AppConfig, GuardianMapping, MaliPostMode, MaliWaMode, OcrMode,
     TeacherContact, ThemeMode, DEFAULT_MALI_BASE_URL, DEFAULT_SUBFOLDER_TEMPLATE,
-    DEFAULT_WAHA_CAPTION_TEMPLATE,
+    DEFAULT_WAHA_CAPTION_TEMPLATE, MAX_GLASS_OPACITY_PCT, MIN_GLASS_OPACITY_PCT,
 };
 use crate::duplicates::{detect_duplicates, DuplicateCandidate};
 use crate::exporter::{
@@ -12,10 +12,11 @@ use crate::extractor::{
 };
 use crate::lucian_ui::{
     install_fonts, mono, mono_font, paint_avatar, paint_brand_mark, paint_dashed_rounded_rect,
-    paint_hairline, paint_icon, paint_mini_doc_badge, paint_progress_ring, regular, regular_font,
-    ux_checkbox, ux_day_night_switch, ux_file_type_badge, ux_floating_toast, ux_icon_button,
-    ux_kbd_badge, ux_kv_tile, ux_modal, ux_radio, ux_segmented_tabs, ux_status_pill, ux_switch,
-    ux_teacher_picker, SegTab, ToastKind, ToastState, UxButton, UxIcon, UxModalConfig, UxTokens,
+    paint_glass_specular_edge, paint_hairline, paint_icon, paint_mini_doc_badge,
+    paint_progress_ring, regular, regular_font, ux_checkbox, ux_day_night_switch,
+    ux_file_type_badge, ux_floating_toast, ux_icon_button, ux_kbd_badge, ux_kv_tile, ux_modal,
+    ux_radio, ux_segmented_tabs, ux_status_pill, ux_switch, ux_teacher_picker, SegTab, ToastKind,
+    ToastState, UxButton, UxIcon, UxModalConfig, UxTokens,
 };
 use crate::mali_sync::{
     apply_mali_student_cache, fetch_mali_bootstrap, is_rm_currency, merge_bootstrap_into_config,
@@ -25,7 +26,7 @@ use crate::parser::{
     format_currency_total, match_teacher_index_with_guardians, parse_currency_and_value,
     ParsedReceipt,
 };
-use crate::platform::{self, ClipboardPayload};
+use crate::platform::{self, BackdropMode, ClipboardPayload};
 use crate::renamer::{
     execute_renames, format_subfolder_display, is_already_in_target_location,
     render_target_filename, render_target_subfolder, resolve_batch_targets, undo_last_batch,
@@ -43,6 +44,7 @@ use eframe::egui::{
     Rect, Sense, Stroke, StrokeKind, TextFormat, Vec2,
 };
 use egui_extras::{Column, TableBuilder};
+use raw_window_handle::HasWindowHandle;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -355,7 +357,9 @@ pub struct ResitRapihApp {
     undo_last_count: usize,
     toast: Option<ToastState>,
     fonts_installed: bool,
-    theme_applied: Option<ThemeMode>,
+    theme_applied: Option<(ThemeMode, u8, bool)>,
+    backdrop_applied: Option<(BackdropMode, u8)>,
+    native_blur_active: bool,
 }
 
 impl ResitRapihApp {
@@ -371,6 +375,7 @@ impl ResitRapihApp {
         let mut app = Self::build(config, config_path, history_path, waha_ledger_path);
         app.ensure_fonts(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
+        app.sync_os_backdrop(cc);
         if !startup_paths.is_empty() {
             if startup_paths.len() == 1 && startup_paths[0].is_dir() {
                 app.scan_folder(startup_paths[0].clone(), &cc.egui_ctx);
@@ -450,6 +455,8 @@ impl ResitRapihApp {
             toast: None,
             fonts_installed: false,
             theme_applied: None,
+            backdrop_applied: None,
+            native_blur_active: false,
         }
     }
 
@@ -749,17 +756,39 @@ impl ResitRapihApp {
         }
     }
 
-    fn apply_theme(&mut self, ctx: &egui::Context) {
-        if self.theme_applied == Some(self.config.theme) {
+    fn effective_theme(&self) -> ThemeMode {
+        if self.config.reduced_motion {
+            self.config.theme.with_blur(false)
+        } else {
+            self.config.theme
+        }
+    }
+
+    fn sync_os_backdrop<W: HasWindowHandle>(&mut self, window: &W) {
+        let mode = BackdropMode::from_theme(self.config.theme, self.config.reduced_motion);
+        let pct = self.config.clamped_glass_opacity_pct();
+        if self.backdrop_applied == Some((mode, pct)) {
             return;
         }
-        let t = UxTokens::for_ctx(ctx, self.config.theme);
+        self.native_blur_active = platform::sync_window_backdrop(window, mode, pct);
+        self.backdrop_applied = Some((mode, pct));
+    }
+
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        let pct = self.config.clamped_glass_opacity_pct();
+        let key = (self.config.theme, pct, self.config.reduced_motion);
+        if self.theme_applied == Some(key) {
+            return;
+        }
+        let eff_theme = self.effective_theme();
+        let t = UxTokens::for_ctx_with_opacity(ctx, eff_theme, pct);
         if !t.has_semibold_font {
             ctx.request_repaint();
         }
-        let mut visuals = match self.config.theme {
-            ThemeMode::Light => egui::Visuals::light(),
-            ThemeMode::Dark => egui::Visuals::dark(),
+        let mut visuals = if eff_theme.is_dark() {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
         };
 
         visuals.window_fill = t.surface;
@@ -813,7 +842,7 @@ impl ResitRapihApp {
         style.spacing.interact_size.y = 26.0;
         ctx.set_style(style);
 
-        self.theme_applied = Some(self.config.theme);
+        self.theme_applied = Some(key);
     }
 
     fn scan_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
@@ -1782,9 +1811,14 @@ impl ResitRapihApp {
         self.poll_background_events(ctx);
         self.handle_shortcuts_and_drop(ctx);
 
-        let t = UxTokens::for_ctx(ctx, self.config.theme);
+        let eff_theme = self.effective_theme();
+        let t =
+            UxTokens::for_ctx_with_opacity(ctx, eff_theme, self.config.clamped_glass_opacity_pct());
         if !t.has_semibold_font {
             ctx.request_repaint();
+        }
+        if t.is_glass && !self.native_blur_active {
+            paint_ambient_glass_backdrop(ctx, t.is_dark);
         }
         let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
@@ -1839,7 +1873,7 @@ impl ResitRapihApp {
                         bottom: 12,
                     }))
                     .show(ctx, |ui| {
-                        egui::Frame::new()
+                        let card_resp = egui::Frame::new()
                             .fill(t.surface)
                             .stroke(Stroke::new(1.0_f32, t.line))
                             .corner_radius(CornerRadius::same(14))
@@ -1848,6 +1882,14 @@ impl ResitRapihApp {
                                 ui.set_min_height(ui.available_height());
                                 self.render_inspector(ui, ctx, sel_id, &t);
                             });
+                        if t.is_glass {
+                            paint_glass_specular_edge(
+                                ui.painter(),
+                                card_resp.response.rect,
+                                14,
+                                t.glass_highlight,
+                            );
+                        }
                     });
             } else {
                 self.selected_item_id = None;
@@ -2020,8 +2062,10 @@ impl ResitRapihApp {
         let folder_clone = self.active_folder.clone();
         let waha_configured = !self.config.waha.base_url.trim().is_empty();
         let rm = self.config.reduced_motion;
-        let mut is_dark = self.config.theme == ThemeMode::Dark;
+        let mut is_dark = self.config.theme.is_dark();
+        let is_blur = self.config.theme.is_blur();
         let mut theme_toggled = false;
+        let mut blur_toggled = false;
         let mut open_settings_tab: Option<SettingsTab> = None;
         let mut pick_folder_clicked = false;
         let mut add_files_clicked = false;
@@ -2137,6 +2181,10 @@ impl ResitRapihApp {
                     theme_toggled = true;
                 }
 
+                if paint_glass_toggle_button(ui, is_blur, rm, t).clicked() {
+                    blur_toggled = true;
+                }
+
                 if ux_icon_button(
                     ui,
                     UxIcon::Sliders,
@@ -2211,11 +2259,12 @@ impl ResitRapihApp {
             self.set_watcher_enabled(next_watch);
         }
         if theme_toggled {
-            self.config.theme = if is_dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            };
+            self.config.theme = self.config.theme.with_dark(is_dark);
+            self.save_config();
+            self.apply_theme(ctx);
+        }
+        if blur_toggled {
+            self.config.theme = self.config.theme.with_blur(!self.config.theme.is_blur());
             self.save_config();
             self.apply_theme(ctx);
         }
@@ -2229,7 +2278,7 @@ impl ResitRapihApp {
         let mut config_changed = false;
         let rm = self.config.reduced_motion;
 
-        egui::Frame::new()
+        let card_resp = egui::Frame::new()
             .fill(t.surface)
             .stroke(Stroke::new(1.0_f32, t.line))
             .corner_radius(CornerRadius::same(14))
@@ -2664,6 +2713,9 @@ impl ResitRapihApp {
                     });
                 });
             });
+        if t.is_glass {
+            paint_glass_specular_edge(ui.painter(), card_resp.response.rect, 14, t.glass_highlight);
+        }
     }
 
     fn render_scan_progress_card(&self, ui: &mut egui::Ui, t: &UxTokens) {
@@ -2677,7 +2729,7 @@ impl ResitRapihApp {
         };
         let pct = (frac * 100.0).round() as u32;
 
-        egui::Frame::new()
+        let card_resp = egui::Frame::new()
             .fill(t.surface)
             .stroke(Stroke::new(1.0_f32, t.line))
             .corner_radius(CornerRadius::same(14))
@@ -2731,6 +2783,9 @@ impl ResitRapihApp {
                     });
                 });
             });
+        if t.is_glass {
+            paint_glass_specular_edge(ui.painter(), card_resp.response.rect, 14, t.glass_highlight);
+        }
         ui.add_space(10.0);
     }
 
@@ -2903,6 +2958,9 @@ impl ResitRapihApp {
 
                 // Custom dashed rounded-rectangle border (#432), switching to solid 2px accent on drag hover
                 let rect = frame_resp.response.rect;
+                if t.is_glass {
+                    paint_glass_specular_edge(ui.painter(), rect, 22, t.glass_highlight);
+                }
                 if hovering_files {
                     ui.painter().rect_stroke(
                         rect,
@@ -2940,7 +2998,7 @@ impl ResitRapihApp {
         let mut toggle_all: Option<bool> = None;
         let mut clicked_id: Option<u64> = None;
 
-        egui::Frame::new()
+        let table_card_resp = egui::Frame::new()
             .fill(t.surface)
             .stroke(Stroke::new(1.0_f32, t.line))
             .corner_radius(CornerRadius::same(14))
@@ -3227,6 +3285,14 @@ impl ResitRapihApp {
                         });
                     });
             });
+        if t.is_glass {
+            paint_glass_specular_edge(
+                ui.painter(),
+                table_card_resp.response.rect,
+                14,
+                t.glass_highlight,
+            );
+        }
 
         if let Some(state) = toggle_all {
             for idx in actionable_visible {
@@ -4230,6 +4296,7 @@ impl ResitRapihApp {
     fn render_settings_modal(&mut self, ctx: &egui::Context, t: &UxTokens) {
         let mut close_clicked = false;
         let mut should_save = false;
+        let mut theme_changed = false;
         let mut targets_changed = false;
         let mut trigger_waha_test = false;
         let mut trigger_waha_retry = false;
@@ -4316,12 +4383,18 @@ impl ResitRapihApp {
                             ui,
                             t,
                             &mut should_save,
+                            &mut theme_changed,
                             &mut targets_changed,
                             &mut explorer_action,
                         );
                     }
                     SettingsTab::OcrAndAi => {
-                        self.render_settings_tab_ocr_ai(ui, t, &mut should_save);
+                        self.render_settings_tab_ocr_ai(
+                            ui,
+                            t,
+                            &mut should_save,
+                            &mut theme_changed,
+                        );
                     }
                     SettingsTab::WahaAndTeachers => {
                         self.render_settings_tab_waha_teachers(
@@ -4374,6 +4447,9 @@ impl ResitRapihApp {
         if targets_changed {
             self.recompute_targets();
         }
+        if theme_changed {
+            self.apply_theme(ctx);
+        }
         if should_save {
             self.save_config();
         }
@@ -4417,10 +4493,94 @@ impl ResitRapihApp {
         ui: &mut egui::Ui,
         t: &UxTokens,
         should_save: &mut bool,
+        theme_changed: &mut bool,
         targets_changed: &mut bool,
         explorer_action: &mut Option<bool>,
     ) {
         let rm = self.config.reduced_motion;
+
+        ui.horizontal(|ui| {
+            ui.label(t.semibold("Tema & Efek Kaca Transparan Blur", 12.8, t.ink));
+            ui.add_space(6.0);
+            if self.config.theme.is_blur() && !self.config.reduced_motion {
+                ux_status_pill(ui, "Kaca Blur Aktif", t.mint_fg, t.mint_bg, t.mint_dot, t);
+            } else if self.config.theme.is_blur() && self.config.reduced_motion {
+                ux_status_pill(
+                    ui,
+                    "Solid (Reduced Motion)",
+                    t.warn_fg,
+                    t.warn_bg,
+                    t.warn_dot,
+                    t,
+                );
+            }
+        });
+        ui.add_space(5.0);
+
+        let all_themes = [
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            ThemeMode::LightBlur,
+            ThemeMode::DarkBlur,
+        ];
+        ui.columns(2, |cols| {
+            for (idx, mode) in all_themes.iter().copied().enumerate() {
+                let col = &mut cols[idx % 2];
+                if ux_radio(col, self.config.theme == mode, mode.label(), t, rm).clicked() {
+                    self.config.theme = mode;
+                    *should_save = true;
+                    *theme_changed = true;
+                }
+                col.add_space(2.0);
+            }
+        });
+
+        ui.add_space(6.0);
+        let blur_slider_enabled = self.config.theme.is_blur() && !self.config.reduced_motion;
+        ui.add_enabled_ui(blur_slider_enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.label(regular("Tingkat Kepekatan Kaca:", 11.8, t.ink_2));
+                let mut pct = self.config.clamped_glass_opacity_pct();
+                if ui
+                    .add(
+                        egui::Slider::new(&mut pct, MIN_GLASS_OPACITY_PCT..=MAX_GLASS_OPACITY_PCT)
+                            .suffix("%"),
+                    )
+                    .changed()
+                {
+                    self.config.glass_opacity_pct = pct;
+                    *should_save = true;
+                    *theme_changed = true;
+                }
+                for (chip_lbl, preset_pct) in [
+                    ("Bening 74%", 74u8),
+                    ("Seimbang 82%", 82u8),
+                    ("Pekat 90%", 90u8),
+                ] {
+                    let is_active = self.config.clamped_glass_opacity_pct() == preset_pct
+                        && blur_slider_enabled;
+                    if paint_preset_pill(ui, chip_lbl, is_active, blur_slider_enabled, t).clicked()
+                    {
+                        self.config.glass_opacity_pct = preset_pct;
+                        *should_save = true;
+                        *theme_changed = true;
+                    }
+                }
+            });
+        });
+        if self.config.theme.is_blur() && self.config.reduced_motion {
+            ui.add_space(3.0);
+            ui.label(regular(
+                "Mode Reduced Motion aktif pada tab OCR & AI sehingga latar kaca sementara dibuat solid agar nyaman di mata.",
+                11.0,
+                t.ink_3,
+            ));
+        }
+
+        ui.add_space(8.0);
+        paint_hairline(ui, t.line);
+        ui.add_space(7.0);
 
         ui.label(t.semibold("Pengelompokan Subfolder Otomatis", 12.8, t.ink));
         ui.add_space(4.0);
@@ -4718,6 +4878,7 @@ impl ResitRapihApp {
         ui: &mut egui::Ui,
         t: &UxTokens,
         should_save: &mut bool,
+        theme_changed: &mut bool,
     ) {
         let rm = self.config.reduced_motion;
 
@@ -4886,16 +5047,19 @@ impl ResitRapihApp {
         if ux_switch(
             ui,
             &mut next_rm,
-            "Kurangi animasi (Reduced Motion)",
+            "Kurangi animasi & transparansi kaca (Reduced Motion)",
             true,
             t,
             rm,
         )
-        .on_hover_text("Matikan transisi geser pada tab, sakelar tema, dan modal")
+        .on_hover_text(
+            "Matikan transisi geser pada tab/sakelar/modal serta ubah tema kaca blur menjadi solid",
+        )
         .changed()
         {
             self.config.reduced_motion = next_rm;
             *should_save = true;
+            *theme_changed = true;
         }
     }
 
@@ -6657,7 +6821,29 @@ impl ResitRapihApp {
 }
 
 impl eframe::App for ResitRapihApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.config.theme.is_blur() && !self.config.reduced_motion && self.native_blur_active {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+        let rgb = match self.config.theme {
+            ThemeMode::LightBlur => [0xEA, 0xE7, 0xE0],
+            ThemeMode::DarkBlur => [0x08, 0x0C, 0x12],
+            solid => {
+                let t = UxTokens::for_theme(solid);
+                let [r, g, b, _] = t.page.to_srgba_unmultiplied();
+                [r, g, b]
+            }
+        };
+        [
+            rgb[0] as f32 / 255.0,
+            rgb[1] as f32 / 255.0,
+            rgb[2] as f32 / 255.0,
+            1.0,
+        ]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.sync_os_backdrop(frame);
         self.render_ui(ctx);
         if self.watch_enabled
             || self.scan_progress.is_some()
@@ -6670,6 +6856,193 @@ impl eframe::App for ResitRapihApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
+}
+
+fn paint_ambient_glass_backdrop(ctx: &egui::Context, is_dark: bool) {
+    let screen = ctx.screen_rect();
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let base = if is_dark {
+        Color32::from_rgb(0x07, 0x0B, 0x12)
+    } else {
+        Color32::from_rgb(0xE6, 0xE3, 0xDA)
+    };
+    painter.rect_filled(screen, CornerRadius::ZERO, base);
+
+    // Subtle tonal depth wash bands across the canvas
+    let band_count = 6usize;
+    let band_h = screen.height() / band_count as f32;
+    for i in 0..band_count {
+        let frac = i as f32 / (band_count.saturating_sub(1).max(1)) as f32;
+        let band_rect = Rect::from_min_size(
+            Pos2::new(screen.left(), screen.top() + band_h * i as f32),
+            Vec2::new(screen.width(), band_h + 1.0),
+        );
+        let wash = if is_dark {
+            let b_ch = (0x12 as f32 + frac * 14.0) as u8;
+            let g_ch = (0x0E as f32 + (1.0 - frac) * 10.0) as u8;
+            Color32::from_rgba_unmultiplied(0x0A, g_ch, b_ch, 150)
+        } else {
+            let r_ch = (0xE8 as f32 - frac * 10.0) as u8;
+            let g_ch = (0xEC as f32 - frac * 8.0) as u8;
+            Color32::from_rgba_unmultiplied(r_ch, g_ch, 0xE4, 140)
+        };
+        painter.rect_filled(band_rect, CornerRadius::ZERO, wash);
+    }
+
+    // Soft layered radial ambient depth blooms that refract subtly through frosted cards
+    let w = screen.width();
+    let h = screen.height();
+    let blooms: [(Pos2, f32, [u8; 3], u8); 3] = if is_dark {
+        [
+            (
+                Pos2::new(screen.left() + w * 0.16, screen.top() + h * 0.22),
+                w.max(h) * 0.34,
+                [0x10, 0x7A, 0x56],
+                34,
+            ),
+            (
+                Pos2::new(screen.left() + w * 0.84, screen.top() + h * 0.28),
+                w.max(h) * 0.36,
+                [0x1E, 0x3A, 0x6D],
+                38,
+            ),
+            (
+                Pos2::new(screen.left() + w * 0.52, screen.top() + h * 0.88),
+                w.max(h) * 0.38,
+                [0x0F, 0x5E, 0x5A],
+                30,
+            ),
+        ]
+    } else {
+        [
+            (
+                Pos2::new(screen.left() + w * 0.15, screen.top() + h * 0.22),
+                w.max(h) * 0.34,
+                [0x15, 0x80, 0x48],
+                26,
+            ),
+            (
+                Pos2::new(screen.left() + w * 0.85, screen.top() + h * 0.26),
+                w.max(h) * 0.34,
+                [0x3B, 0x82, 0xB6],
+                24,
+            ),
+            (
+                Pos2::new(screen.left() + w * 0.50, screen.top() + h * 0.86),
+                w.max(h) * 0.36,
+                [0xC2, 0x9B, 0x61],
+                24,
+            ),
+        ]
+    };
+    for (center, radius, rgb, peak_a) in blooms {
+        for (scale, mult) in [(1.0_f32, 0.32_f32), (0.68, 0.52), (0.40, 0.72)] {
+            let a = (peak_a as f32 * mult).round() as u8;
+            painter.circle_filled(
+                center,
+                radius * scale,
+                Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], a),
+            );
+        }
+    }
+}
+
+fn paint_glass_toggle_button(
+    ui: &mut egui::Ui,
+    is_blur: bool,
+    reduced_motion: bool,
+    t: &UxTokens,
+) -> egui::Response {
+    let size = 30.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let draw_rect = if resp.is_pointer_button_down_on() {
+        Rect::from_center_size(rect.center(), rect.size() * 0.93)
+    } else {
+        rect
+    };
+
+    let (bg, border, fg) = if is_blur {
+        (t.accent_soft, t.accent, t.accent)
+    } else if resp.hovered() {
+        (t.surface_3, t.line_2, t.ink)
+    } else {
+        (t.surface_2, t.line, t.ink_2)
+    };
+
+    let painter = ui.painter();
+    painter.rect_filled(draw_rect, CornerRadius::same(8), bg);
+    painter.rect_stroke(
+        draw_rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    paint_icon(
+        painter,
+        draw_rect.shrink(size * 0.24),
+        UxIcon::FrostGlass,
+        fg,
+    );
+
+    let tip = if is_blur && reduced_motion {
+        "Mode Transparan Blur dipilih (sementara Solid karena Reduced Motion aktif)"
+    } else if is_blur {
+        "Mode Transparan Blur: Aktif (Klik untuk kembali ke mode Solid)"
+    } else {
+        "Aktifkan Tema Transparan Blur (Kaca Es / Kaca Malam)"
+    };
+    resp.on_hover_text(tip)
+}
+
+fn paint_preset_pill(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    t: &UxTokens,
+) -> egui::Response {
+    let measure = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), regular_font(11.0), t.ink_2);
+    let size = Vec2::new(measure.size().x + 14.0, 24.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let (bg, border, fg) = if active {
+        (t.accent_soft, t.accent, t.accent)
+    } else if enabled && resp.hovered() {
+        (t.surface_3, t.line_2, t.ink)
+    } else {
+        (t.surface_2, t.line, if enabled { t.ink_2 } else { t.ink_3 })
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), regular_font(11.0), fg);
+    ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
+    resp
 }
 
 fn folder_badge_name(path: &Path, max_chars: usize) -> String {

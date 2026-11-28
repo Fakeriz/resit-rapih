@@ -542,6 +542,18 @@ impl ShotHarness {
                 self.inner.settings_tab = SettingsTab::MaliIntegration;
                 self.inner.settings_open = true;
             }
+            9 => {
+                // Stage 9: Frosted Glass Dark Blur ("Kaca Malam") with Inspector open on student fee item #7
+                self.inner.config.theme = ThemeMode::DarkBlur;
+                self.inner.config.glass_opacity_pct = 78;
+                self.inner.config.reduced_motion = false;
+                self.inner.settings_open = false;
+                self.inner.waha_modal.open = false;
+                configure_demo_waha(&mut self.inner);
+                configure_demo_mali(&mut self.inner);
+                populate_demo_items(&mut self.inner);
+                self.inner.selected_item_id = Some(7);
+            }
             _ => {}
         }
     }
@@ -556,7 +568,8 @@ impl ShotHarness {
             5 => "resit-rapih-waha-settings.png",
             6 => "resit-rapih-folders.png",
             7 => "resit-rapih-waha-history.png",
-            _ => "resit-rapih-mali-sync.png",
+            8 => "resit-rapih-mali-sync.png",
+            _ => "resit-rapih-glass-blur.png",
         }
     }
 }
@@ -589,7 +602,7 @@ impl eframe::App for ShotHarness {
             self.stage += 1;
             self.frames_in_stage = 0;
             self.waiting_shot = false;
-            if self.stage >= 9 {
+            if self.stage >= 10 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }

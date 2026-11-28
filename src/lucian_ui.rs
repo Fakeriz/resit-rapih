@@ -8,7 +8,10 @@
 /* Lucian UX/UI Prompt #435 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#435 */
 /* Lucian UX/UI Prompt #438 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#438 */
 
-use crate::config::{TeacherContact, ThemeMode};
+use crate::config::{
+    TeacherContact, ThemeMode, DEFAULT_GLASS_OPACITY_PCT, MAX_GLASS_OPACITY_PCT,
+    MIN_GLASS_OPACITY_PCT,
+};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id,
     Layout, Margin, Order, Painter, Pos2, Rect, Response, RichText, Sense, Shadow, Shape, Stroke,
@@ -97,6 +100,7 @@ pub fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UxTokens {
     pub is_dark: bool,
+    pub is_glass: bool,
     pub has_semibold_font: bool,
     pub page: Color32,
     pub surface: Color32,
@@ -107,6 +111,7 @@ pub struct UxTokens {
     pub ink_3: Color32,
     pub line: Color32,
     pub line_2: Color32,
+    pub glass_highlight: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
     pub accent_soft: Color32,
@@ -130,7 +135,15 @@ pub struct UxTokens {
 
 impl UxTokens {
     pub fn for_ctx(ctx: &egui::Context, theme: ThemeMode) -> Self {
-        let mut t = Self::for_theme(theme);
+        Self::for_ctx_with_opacity(ctx, theme, DEFAULT_GLASS_OPACITY_PCT)
+    }
+
+    pub fn for_ctx_with_opacity(
+        ctx: &egui::Context,
+        theme: ThemeMode,
+        glass_opacity_pct: u8,
+    ) -> Self {
+        let mut t = Self::for_theme_with_opacity(theme, glass_opacity_pct);
         t.has_semibold_font = ctx.fonts(|f| {
             f.families()
                 .iter()
@@ -154,9 +167,22 @@ impl UxTokens {
     }
 
     pub fn for_theme(theme: ThemeMode) -> Self {
+        Self::for_theme_with_opacity(theme, DEFAULT_GLASS_OPACITY_PCT)
+    }
+
+    pub fn for_theme_with_opacity(theme: ThemeMode, glass_opacity_pct: u8) -> Self {
+        let pct = glass_opacity_pct.clamp(MIN_GLASS_OPACITY_PCT, MAX_GLASS_OPACITY_PCT);
+        let span = (MAX_GLASS_OPACITY_PCT - MIN_GLASS_OPACITY_PCT) as f32;
+        let norm = (pct - MIN_GLASS_OPACITY_PCT) as f32 / span;
+        let surface_alpha = ((pct as f32 / 100.0) * 255.0).round().clamp(184.0, 240.0) as u8;
+        let page_alpha = ((0.34 + norm * 0.22) * 255.0).round().clamp(87.0, 143.0) as u8;
+        let surface_2_alpha = surface_alpha.saturating_sub(12).max(168);
+        let surface_3_alpha = surface_alpha.saturating_sub(6).max(176);
+
         match theme {
             ThemeMode::Light => Self {
                 is_dark: false,
+                is_glass: false,
                 has_semibold_font: true,
                 page: Color32::from_rgb(0xF4, 0xF2, 0xEE),
                 surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -167,6 +193,7 @@ impl UxTokens {
                 ink_3: Color32::from_rgb(0x6E, 0x6A, 0x78),
                 line: Color32::from_rgb(0xE2, 0xDF, 0xD8),
                 line_2: Color32::from_rgb(0xCE, 0xC9, 0xBF),
+                glass_highlight: Color32::TRANSPARENT,
                 accent: Color32::from_rgb(0x15, 0x6F, 0x3D),
                 accent_hover: Color32::from_rgb(0x11, 0x5B, 0x32),
                 accent_soft: Color32::from_rgba_unmultiplied(0x15, 0x6F, 0x3D, 28),
@@ -189,6 +216,7 @@ impl UxTokens {
             },
             ThemeMode::Dark => Self {
                 is_dark: true,
+                is_glass: false,
                 has_semibold_font: true,
                 page: Color32::from_rgb(0x0C, 0x0E, 0x13),
                 surface: Color32::from_rgb(0x15, 0x18, 0x21),
@@ -199,6 +227,7 @@ impl UxTokens {
                 ink_3: Color32::from_rgb(0x8E, 0x8A, 0x84),
                 line: Color32::from_rgb(0x26, 0x2B, 0x38),
                 line_2: Color32::from_rgb(0x36, 0x3D, 0x4E),
+                glass_highlight: Color32::TRANSPARENT,
                 accent: Color32::from_rgb(0x34, 0xD3, 0x99),
                 accent_hover: Color32::from_rgb(0x6E, 0xE7, 0xB7),
                 accent_soft: Color32::from_rgba_unmultiplied(0x34, 0xD3, 0x99, 36),
@@ -219,6 +248,74 @@ impl UxTokens {
                 shadow_soft: Color32::from_rgba_unmultiplied(0, 0, 0, 72),
                 shadow_strong: Color32::from_rgba_unmultiplied(0, 0, 0, 140),
             },
+            ThemeMode::LightBlur => Self {
+                is_dark: false,
+                is_glass: true,
+                has_semibold_font: true,
+                page: Color32::from_rgba_unmultiplied(0xEC, 0xE9, 0xE2, page_alpha),
+                surface: Color32::from_rgba_unmultiplied(0xFA, 0xF9, 0xF6, surface_alpha),
+                surface_2: Color32::from_rgba_unmultiplied(0xF1, 0xEF, 0xEA, surface_2_alpha),
+                surface_3: Color32::from_rgba_unmultiplied(0xE5, 0xE2, 0xDB, surface_3_alpha),
+                ink: Color32::from_rgb(0x11, 0x12, 0x17),
+                ink_2: Color32::from_rgb(0x2C, 0x2A, 0x35),
+                ink_3: Color32::from_rgb(0x40, 0x3E, 0x4A),
+                line: Color32::from_rgba_unmultiplied(0xC4, 0xBF, 0xB6, 165),
+                line_2: Color32::from_rgba_unmultiplied(0xAC, 0xA6, 0x9C, 195),
+                glass_highlight: Color32::from_rgba_unmultiplied(255, 255, 255, 135),
+                accent: Color32::from_rgb(0x15, 0x6F, 0x3D),
+                accent_hover: Color32::from_rgb(0x11, 0x5B, 0x32),
+                accent_soft: Color32::from_rgba_unmultiplied(0x15, 0x6F, 0x3D, 36),
+                accent_ink: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                mint_fg: Color32::from_rgb(0x14, 0x53, 0x2D),
+                mint_bg: Color32::from_rgb(0xDC, 0xFC, 0xE7),
+                mint_dot: Color32::from_rgb(0x11, 0x9C, 0x72),
+                warn_fg: Color32::from_rgb(0x92, 0x40, 0x0E),
+                warn_bg: Color32::from_rgb(0xFE, 0xF3, 0xC7),
+                warn_dot: Color32::from_rgb(0xD6, 0x73, 0x1E),
+                danger_fg: Color32::from_rgb(0x9F, 0x12, 0x39),
+                danger_bg: Color32::from_rgb(0xFF, 0xE4, 0xE6),
+                danger_dot: Color32::from_rgb(0xD9, 0x3A, 0x55),
+                info_fg: Color32::from_rgb(0x1E, 0x40, 0xAF),
+                info_bg: Color32::from_rgb(0xDB, 0xEA, 0xFE),
+                info_dot: Color32::from_rgb(0x2F, 0x8F, 0xE0),
+                scrim: Color32::from_rgba_unmultiplied(16, 20, 26, 124),
+                shadow_soft: Color32::from_rgba_unmultiplied(16, 18, 24, 24),
+                shadow_strong: Color32::from_rgba_unmultiplied(16, 18, 24, 56),
+            },
+            ThemeMode::DarkBlur => Self {
+                is_dark: true,
+                is_glass: true,
+                has_semibold_font: true,
+                page: Color32::from_rgba_unmultiplied(0x08, 0x0C, 0x14, page_alpha),
+                surface: Color32::from_rgba_unmultiplied(0x0E, 0x12, 0x1A, surface_alpha),
+                surface_2: Color32::from_rgba_unmultiplied(0x18, 0x1E, 0x2A, surface_2_alpha),
+                surface_3: Color32::from_rgba_unmultiplied(0x24, 0x2C, 0x3C, surface_3_alpha),
+                ink: Color32::from_rgb(0xF8, 0xFA, 0xFC),
+                ink_2: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+                ink_3: Color32::from_rgb(0xCB, 0xD5, 0xE1),
+                line: Color32::from_rgba_unmultiplied(0x94, 0xA3, 0xB8, 52),
+                line_2: Color32::from_rgba_unmultiplied(0x94, 0xA3, 0xB8, 84),
+                glass_highlight: Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+                accent: Color32::from_rgb(0x34, 0xD3, 0x99),
+                accent_hover: Color32::from_rgb(0x6E, 0xE7, 0xB7),
+                accent_soft: Color32::from_rgba_unmultiplied(0x34, 0xD3, 0x99, 44),
+                accent_ink: Color32::from_rgb(0x06, 0x20, 0x16),
+                mint_fg: Color32::from_rgb(0x86, 0xEF, 0xAC),
+                mint_bg: Color32::from_rgb(0x11, 0x32, 0x26),
+                mint_dot: Color32::from_rgb(0x7E, 0xE8, 0xC0),
+                warn_fg: Color32::from_rgb(0xFC, 0xD3, 0x4D),
+                warn_bg: Color32::from_rgb(0x38, 0x25, 0x0E),
+                warn_dot: Color32::from_rgb(0xFF, 0xB2, 0x6B),
+                danger_fg: Color32::from_rgb(0xFD, 0xA4, 0xAF),
+                danger_bg: Color32::from_rgb(0x3C, 0x15, 0x20),
+                danger_dot: Color32::from_rgb(0xFF, 0x7D, 0x8C),
+                info_fg: Color32::from_rgb(0x93, 0xC5, 0xFD),
+                info_bg: Color32::from_rgb(0x16, 0x27, 0x44),
+                info_dot: Color32::from_rgb(0x7D, 0xB4, 0xFF),
+                scrim: Color32::from_rgba_unmultiplied(3, 6, 12, 172),
+                shadow_soft: Color32::from_rgba_unmultiplied(0, 0, 0, 84),
+                shadow_strong: Color32::from_rgba_unmultiplied(0, 0, 0, 152),
+            },
         }
     }
 }
@@ -232,7 +329,33 @@ pub fn relative_luminance(c: Color32) -> f32 {
             ((s + 0.055) / 1.055).powf(2.4)
         }
     }
-    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    let [r, g, b, _] = c.to_srgba_unmultiplied();
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+pub fn composite_over(fg: Color32, bg: Color32) -> Color32 {
+    let [fr, fg_g, fb, fa] = fg.to_srgba_unmultiplied();
+    let [br, bg_g, bb, _] = bg.to_srgba_unmultiplied();
+    let a = fa as f32 / 255.0;
+    let r = (fr as f32 * a + br as f32 * (1.0 - a))
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = (fg_g as f32 * a + bg_g as f32 * (1.0 - a))
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let b = (fb as f32 * a + bb as f32 * (1.0 - a))
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(r, g, b)
+}
+
+fn with_scaled_alpha(c: Color32, target_alpha: u8) -> Color32 {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    if a == 0 {
+        return Color32::TRANSPARENT;
+    }
+    let scaled = ((a as u16 * target_alpha as u16) / 255) as u8;
+    Color32::from_rgba_unmultiplied(r, g, b, scaled)
 }
 
 pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
@@ -252,11 +375,36 @@ pub fn anim_time(base_seconds: f32, reduced_motion: bool) -> f32 {
 
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let k = t.clamp(0.0, 1.0);
-    let r = (a.r() as f32 + (b.r() as f32 - a.r() as f32) * k).round() as u8;
-    let g = (a.g() as f32 + (b.g() as f32 - a.g() as f32) * k).round() as u8;
-    let bl = (a.b() as f32 + (b.b() as f32 - a.b() as f32) * k).round() as u8;
-    let al = (a.a() as f32 + (b.a() as f32 - a.a() as f32) * k).round() as u8;
+    let [ar, ag, ab, aa] = a.to_srgba_unmultiplied();
+    let [br, bg, bb, ba] = b.to_srgba_unmultiplied();
+    let r = (ar as f32 + (br as f32 - ar as f32) * k)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = (ag as f32 + (bg as f32 - ag as f32) * k)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let bl = (ab as f32 + (bb as f32 - ab as f32) * k)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let al = (aa as f32 + (ba as f32 - aa as f32) * k)
+        .round()
+        .clamp(0.0, 255.0) as u8;
     Color32::from_rgba_unmultiplied(r, g, bl, al)
+}
+
+pub fn paint_glass_specular_edge(painter: &Painter, rect: Rect, radius: u8, highlight: Color32) {
+    if highlight == Color32::TRANSPARENT || rect.width() <= (radius as f32) * 2.0 + 4.0 {
+        return;
+    }
+    let inset = (radius as f32).max(2.0);
+    let y = rect.top() + 0.75;
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + inset, y),
+            Pos2::new(rect.right() - inset, y),
+        ],
+        Stroke::new(1.0_f32, highlight),
+    );
 }
 
 fn scale_rect_center(rect: Rect, scale: f32) -> Rect {
@@ -368,6 +516,7 @@ pub enum UxIcon {
     Shield,
     History,
     CloudSync,
+    FrostGlass,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: UxIcon, color: Color32) {
@@ -666,6 +815,14 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: UxIcon, color: Color32) {
                 stroke,
             ));
         }
+        UxIcon::FrostGlass => {
+            // Crisp geometric frosted glass pane with diagonal specular sheen lines
+            let pane = rect.shrink(rect.width() * 0.14);
+            painter.rect_stroke(pane, CornerRadius::same(3), stroke, StrokeKind::Inside);
+            painter.line_segment([p(0.28, 0.56), p(0.56, 0.28)], stroke);
+            painter.line_segment([p(0.46, 0.72), p(0.72, 0.46)], stroke);
+            painter.circle_filled(p(0.33, 0.33), (sw * 0.62).max(1.0), color);
+        }
     }
 }
 
@@ -711,7 +868,7 @@ pub fn paint_progress_ring(
 }
 
 pub fn paint_spinner(painter: &Painter, center: Pos2, radius: f32, color: Color32, time: f64) {
-    let track = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 72);
+    let track = with_scaled_alpha(color, 72);
     painter.circle_stroke(center, radius, Stroke::new(2.0_f32, track));
     let start = ((time * 5.2) % (TAU as f64)) as f32;
     paint_arc_stroke(
@@ -1099,7 +1256,7 @@ pub fn ux_day_night_switch(
     clipped.circle_filled(
         knob_center + Vec2::new(-2.2, -2.2),
         knob_r * 0.52,
-        Color32::from_rgba_unmultiplied(knob_rim.r(), knob_rim.g(), knob_rim.b(), 110),
+        with_scaled_alpha(knob_rim, 110),
     );
 
     // 3 subtle moon craters (#A9A4C4)
@@ -1124,7 +1281,7 @@ pub fn ux_day_night_switch(
         StrokeKind::Inside,
     );
 
-    resp.on_hover_text("Ganti tema: Kertas Struk (Terang) / Meja Malam (Gelap)")
+    resp.on_hover_text("Ganti tema Terang / Gelap (mempertahankan mode Solid / Kaca Blur)")
 }
 
 // ---------------------------------------------------------------------------
@@ -1174,7 +1331,7 @@ pub fn ux_checkbox(
     };
     if !enabled {
         fill = if *checked {
-            Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 130)
+            with_scaled_alpha(fill, 130)
         } else {
             t.surface_2
         };
@@ -1192,19 +1349,9 @@ pub fn ux_checkbox(
 
     if k > 0.08 {
         let check_col = if enabled {
-            Color32::from_rgba_unmultiplied(
-                t.accent_ink.r(),
-                t.accent_ink.g(),
-                t.accent_ink.b(),
-                (k * 255.0) as u8,
-            )
+            with_scaled_alpha(t.accent_ink, (k * 255.0) as u8)
         } else {
-            Color32::from_rgba_unmultiplied(
-                t.accent_ink.r(),
-                t.accent_ink.g(),
-                t.accent_ink.b(),
-                130,
-            )
+            with_scaled_alpha(t.accent_ink, 130)
         };
         paint_icon(painter, draw_rect.shrink(2.0), UxIcon::Check, check_col);
     }
@@ -1326,8 +1473,7 @@ pub fn ux_switch(
     );
     let mut track_fill = lerp_color(t.surface_3, t.accent, k);
     if !enabled {
-        track_fill =
-            Color32::from_rgba_unmultiplied(track_fill.r(), track_fill.g(), track_fill.b(), 120);
+        track_fill = with_scaled_alpha(track_fill, 120);
     }
 
     let painter = ui.painter();
@@ -1578,14 +1724,14 @@ pub fn ux_icon_button(
     };
 
     let bg = if !enabled {
-        Color32::from_rgba_unmultiplied(t.surface_2.r(), t.surface_2.g(), t.surface_2.b(), 140)
+        with_scaled_alpha(t.surface_2, 140)
     } else if resp.hovered() {
         t.surface_3
     } else {
         t.surface_2
     };
     let fg = if !enabled {
-        Color32::from_rgba_unmultiplied(t.ink_3.r(), t.ink_3.g(), t.ink_3.b(), 100)
+        with_scaled_alpha(t.ink_3, 100)
     } else if resp.hovered() {
         t.ink
     } else {
@@ -1866,9 +2012,9 @@ impl<'a> UxButton<'a> {
         };
 
         if !self.enabled && !self.busy {
-            bg = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 125);
-            border = Color32::from_rgba_unmultiplied(border.r(), border.g(), border.b(), 120);
-            fg = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 135);
+            bg = with_scaled_alpha(bg, 125);
+            border = with_scaled_alpha(border, 120);
+            fg = with_scaled_alpha(fg, 135);
         }
 
         let galley = ui
@@ -2460,7 +2606,7 @@ pub fn ux_modal<R>(
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, y_offset))
         .show(ctx, |ui| {
-            egui::Frame::new()
+            let frame_resp = egui::Frame::new()
                 .fill(t.surface)
                 .stroke(Stroke::new(1.0_f32, t.line_2))
                 .corner_radius(CornerRadius::same(20))
@@ -2510,8 +2656,16 @@ pub fn ux_modal<R>(
                     ui.add_space(12.0);
 
                     body(ui)
-                })
-                .inner
+                });
+            if t.is_glass {
+                paint_glass_specular_edge(
+                    ui.painter(),
+                    frame_resp.response.rect,
+                    20,
+                    t.glass_highlight,
+                );
+            }
+            frame_resp.inner
         })
         .inner;
 

@@ -1,12 +1,16 @@
-# ResitRapih (v1.3.0)
+# ResitRapih (v1.4.0)
 
-Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama file & folder arsipnya secara otomatis, mengekspor rekap Excel (`.xlsx`) & CSV, terhubung 2 arah dengan aplikasi pembukuan **Mali (`https://mali.makeapp.biz.id`)**, serta mengirim konfirmasi ke **Guru via WAHA (WhatsApp HTTP API)** dengan **Mesin Proteksi Anti-Ban 7 Lapis**.
+Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk mendeteksi teks dari file tagihan, invoice, struk belanja, hingga **resit yuran siswa** (**PDF**, **JPG**, **JPEG**, **PNG**), merapikan nama file & folder arsipnya secara otomatis, mengekspor rekap Excel (`.xlsx`) & CSV, terhubung 2 arah dengan aplikasi pembukuan **Mali (`https://mali.makeapp.biz.id`)**, mengirim konfirmasi ke **Guru via WAHA (WhatsApp HTTP API)** dengan **Mesin Proteksi Anti-Ban 7 Lapis**, serta mendukung **Tema Kaca Transparan Blur (Windows 10/11 Native Acrylic/Mica)**.
 
 > **Unduh Langsung (Windows 10/11 64-bit)**: Ambil file tunggal [`ResitRapih.exe`](https://github.com/Fakeriz/resit-rapih/releases/latest) pada halaman **Releases** (tanpa instalasi dan tanpa DLL tambahan).
 
 ![Tampilan Utama ResitRapih - Tema Kertas Struk](docs/resit-rapih-light.png)
 
 ## Tangkapan Layar Antarmuka
+
+| Tema Kaca Transparan Blur (Kaca Malam) | Tema Gelap (Meja Malam) |
+| --- | --- |
+| ![Tema Kaca Transparan Blur](docs/resit-rapih-glass-blur.png) | ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) |
 
 | Integrasi Pembukuan Mali (Sinkron 2 Arah) | Kirim Resit Yuran ke Guru via WAHA (Anti-Ban Aktif) |
 | --- | --- |
@@ -16,15 +20,21 @@ Aplikasi desktop Windows 64-bit (`ResitRapih.exe`) yang ringan dan mandiri untuk
 | --- | --- |
 | ![Pengaturan WAHA dan Anti-Ban](docs/resit-rapih-waha-settings.png) | ![Riwayat WAHA dan Anti-Ban](docs/resit-rapih-waha-history.png) |
 
-| Pengaturan Folder, Ekspor & Explorer | Tema Gelap (Meja Malam) |
+| Pengaturan Tema Kaca Blur, Folder & Explorer | Pengaturan OCR & AI Vision |
 | --- | --- |
-| ![Pengaturan Folder dan Ekspor](docs/resit-rapih-folders.png) | ![Tema Gelap Meja Malam](docs/resit-rapih-dark.png) |
+| ![Pengaturan Folder dan Tema Kaca Blur](docs/resit-rapih-folders.png) | ![Pengaturan OCR dan AI Vision](docs/resit-rapih-settings.png) |
 
-| Pengaturan OCR & AI Vision | Halaman Awal Dropzone & Tempel Clipboard |
-| --- | --- |
-| ![Pengaturan OCR dan AI Vision](docs/resit-rapih-settings.png) | ![Halaman Dropzone](docs/resit-rapih-empty.png) |
+| Halaman Awal Dropzone & Tempel Clipboard |
+| --- |
+| ![Halaman Dropzone](docs/resit-rapih-empty.png) |
 
-## Fitur Utama (v1.3.0)
+## Fitur Utama (v1.4.0)
+
+- **Tema Kaca Transparan Blur (Kaca Es & Kaca Malam) dengan Native Windows 10/11 Acrylic/Mica**:
+  - **4 Pilihan Tema**: `Kertas Struk (Terang)`, `Meja Malam (Gelap)`, **`Kaca Es (Terang Blur)`**, dan **`Kaca Malam (Gelap Blur)`**.
+  - **Toggle 1 Klik di Top Bar**: Aktifkan atau matikan efek kaca transparan langsung lewat ikon kaca di samping sakelar Terang/Gelap (mengganti Terang/Gelap tetap mempertahankan mode Solid atau Blur).
+  - **Native Windows 10/11 DWM Blur**: Otomatis memakai **Windows 11 Acrylic / Mica (`DwmSetWindowAttribute`)** dan **Windows 10 Acrylic (`SetWindowCompositionAttribute`)** serta dark titlebar tanpa DLL tambahan, lengkap dengan latar kedalaman ambient otomatis di lingkungan non-DWM.
+  - **Kontrol Kepekatan Kaca & Aksesibilitas**: Atur tingkat kepekatan kaca (`72%..94%` dengan preset cepat `Bening 74%`, `Seimbang 82%`, `Pekat 90%`) di tab **Pengaturan -> Folder & Ekspor**. Kontras teks tetap lolos WCAG AA/AAA di atas wallpaper gelap maupun terang, dan otomatis kembali solid bila **Reduced Motion** diaktifkan.
 
 - **Integrasi Akuntansi Mali 2 Arah (`https://mali.makeapp.biz.id`)**:
   - **Tarik Data Master (`Sinkron Data dari Mali`)**: Menarik daftar **murid aktif**, **guru**, **alias pengirim/wali**, dan **akun kas/bank leaf** (`102.01.01 - MAYBANK`, `100.01 - KASA RM`, dll.) secara non-destruktif tanpa menghapus daftar guru lokal. Cache murid juga otomatis meningkatkan akurasi deteksi nama siswa saat pemindaian OCR offline.
