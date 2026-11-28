@@ -378,7 +378,6 @@ impl ResitRapihApp {
         let mut app = Self::build(config, config_path, history_path, waha_ledger_path);
         app.os_blur_allowed = cc.gl.is_some();
         app.ensure_fonts(&cc.egui_ctx);
-        app.apply_theme(&cc.egui_ctx);
         app.sync_os_backdrop(cc);
         if !startup_paths.is_empty() {
             if startup_paths.len() == 1 && startup_paths[0].is_dir() {
