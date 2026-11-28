@@ -1,6 +1,6 @@
 [package]
 name = "resit-rapih"
-version = "1.5.2"
+version = "1.5.3"
 edition = "2021"
 description = "Lightweight Windows desktop GUI to auto-detect and rename PDF, JPG, and PNG bills and receipts."
 
@@ -13,7 +13,7 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 crc32fast = "1"
 dirs = "5"
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wgpu", "x11", "wayland"] }
 egui_extras = "0.31"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

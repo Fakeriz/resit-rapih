@@ -37,23 +37,26 @@ fn main() -> eframe::Result<()> {
         .filter(|p| p.exists())
         .collect();
 
-    // Transparent GL window (Frosted Glass) fails on some GPUs/drivers/VMs/RDP; retry opaque.
-    let result = run(startup_paths.clone(), true).or_else(|e| {
-        log_line(&format!("transparent window failed: {e}; retrying opaque"));
-        run(startup_paths, false)
+    // wgpu (DX12/Vulkan, incl. WARP software adapter) first: eframe's glow path panics
+    // instead of erroring on PCs without a proper OpenGL driver. glow (transparent, for
+    // native Frosted Glass) is only the fallback when wgpu returns an error.
+    let result = run(startup_paths.clone(), eframe::Renderer::Wgpu).or_else(|e| {
+        log_line(&format!("wgpu failed: {e}; retrying glow"));
+        run(startup_paths, eframe::Renderer::Glow)
     });
     match &result {
         Ok(()) => log_line("exit ok"),
         Err(e) => {
-            log_line(&format!("opaque window failed: {e}"));
+            log_line(&format!("glow failed: {e}"));
             show_fatal_error(&e.to_string());
         }
     }
     result
 }
 
-fn run(startup_paths: Vec<PathBuf>, transparent: bool) -> eframe::Result<()> {
-    log_line(&format!("run_native transparent={transparent}"));
+fn run(startup_paths: Vec<PathBuf>, renderer: eframe::Renderer) -> eframe::Result<()> {
+    log_line(&format!("run_native renderer={renderer}"));
+    let transparent = renderer == eframe::Renderer::Glow;
     let icon = generate_app_icon();
     let viewport = egui::ViewportBuilder::default()
         .with_title("ResitRapih - Pengatur Nama Struk & Tagihan")
@@ -65,6 +68,7 @@ fn run(startup_paths: Vec<PathBuf>, transparent: bool) -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        renderer,
         ..Default::default()
     };
 
@@ -82,7 +86,7 @@ fn show_fatal_error(msg: &str) {
         .set_level(rfd::MessageLevel::Error)
         .set_title("ResitRapih gagal dibuka")
         .set_description(format!(
-            "{msg}\n\nLog: {}\n\nPastikan driver kartu grafis (OpenGL 2.0+) sudah terpasang/terbaru.",
+            "{msg}\n\nLog: {}\n\nPastikan driver kartu grafis (DirectX 12/Vulkan/OpenGL 2.0+) sudah terpasang/terbaru.",
             AppConfig::config_dir().join("startup.log").display()
         ))
         .show();

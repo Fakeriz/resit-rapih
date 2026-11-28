@@ -361,6 +361,8 @@ pub struct ResitRapihApp {
     theme_applied: Option<(ThemeMode, u8, bool)>,
     backdrop_applied: Option<(BackdropMode, u8)>,
     native_blur_active: bool,
+    // OS blur needs a transparent surface; only the glow fallback creates one (wgpu on DX12 is opaque).
+    os_blur_allowed: bool,
 }
 
 impl ResitRapihApp {
@@ -374,6 +376,7 @@ impl ResitRapihApp {
         let history_path = AppConfig::undo_history_path();
         let waha_ledger_path = AppConfig::waha_ledger_path();
         let mut app = Self::build(config, config_path, history_path, waha_ledger_path);
+        app.os_blur_allowed = cc.gl.is_some();
         app.ensure_fonts(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
         app.sync_os_backdrop(cc);
@@ -459,6 +462,7 @@ impl ResitRapihApp {
             theme_applied: None,
             backdrop_applied: None,
             native_blur_active: false,
+            os_blur_allowed: false,
         }
     }
 
@@ -767,7 +771,10 @@ impl ResitRapihApp {
     }
 
     fn sync_os_backdrop<W: HasWindowHandle>(&mut self, window: &W) {
-        let mode = BackdropMode::from_theme(self.config.theme, self.config.reduced_motion);
+        let mode = BackdropMode::from_theme(
+            self.config.theme,
+            self.config.reduced_motion || !self.os_blur_allowed,
+        );
         let pct = self.config.clamped_glass_opacity_pct();
         if self.backdrop_applied == Some((mode, pct)) {
             return;
